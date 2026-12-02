@@ -2,9 +2,28 @@
 
 ## Current phase
 
-**Single-page AI QA Workspace redesign (complete)**
+**Three-step AI QA Workspace with Playwright Codegen (complete)**
 
 The former stage selector and separate primary navigation destinations are consolidated into one inline workflow. Backend services, review storage, automation configuration validation, script generation, AST validation, and provenance checks remain in place.
+
+### Three-step Playwright Codegen workflow
+
+- Replaced the main workspace's manual per-case locator mapping with a three-step flow: upload/organise, one session-saved Website URL, and explicit Playwright Codegen recording.
+- Codegen can be started only for centrally approved standardized cases. Each recording is associated by source filename, worksheet, and Excel row, and binds to the current immutable review snapshot and approval event. Stale or revoked approval invalidates the recording.
+- Added explicit non-sensitive-data confirmation and authorized non-production confirmation for non-local hosts. Production-marked hostname tokens are blocked. Codegen opens a headed browser/Inspector on the Streamlit host and is never automatically started.
+- Added a Codegen-specific static AST allowlist and source-row-marked draft download. These artifacts remain unapproved drafts and do not bypass or weaken Phase 6 script generation, validation, provenance, or export.
+- Added Playwright for Python to `requirements.txt`; operators must install Chromium locally with `python -m playwright install chromium`. No browser was launched during implementation.
+- Focused Codegen/workspace/navigation/automation/export tests: 46 passed. Full regression suite: 439 passed. Compile/import, `pip check`, and `git diff --check` passed.
+- Limitations: Playwright Python is not installed in the current project virtual environment, so recording safely reports unavailable until dependencies and Chromium are installed. Remote or headless Streamlit hosting may not show the browser on the user’s desktop. External-target confirmation is operator-supplied, not DNS-level isolation. Codegen stores entered values as script literals; obvious credential-field fills are rejected, but arbitrary sensitive values cannot be reliably detected.
+
+### Shared website configuration and step mapping checkpoint
+
+- Added one session-scoped Website URL input and reuse of its accepted environment value across centrally approved test cases. HTTP(S) syntax checks and configured exact host/port enforcement remain active.
+- Added deterministic action hints from source step wording; grouped identical normalized steps only within exact module/screen context, retaining each source filename, worksheet, row, and step number.
+- Shared registry UI displays reusable verified locator IDs and approved test-data reference IDs while withholding selector and reference values. The existing JSON parser and registry validation remain the source of configuration truth.
+- Added explicit bulk approval for valid suggested mapping groups. Mapping approvals are tied to the current source, URL, registry, and mapping signature. Readiness recalculates when those inputs change; invalid or unapproved mappings are not passed to the readiness adapter.
+- Focused workspace/automation/export UI tests: 30 passed. Full regression suite: 423 passed. `compileall`, public imports, `pip check`, and `git diff --check` passed.
+- Limitations: URL, registry and mapping approvals remain session-only. Action classification is deterministic lexical suggestion, not semantic understanding; ambiguous steps require review. No selectors or data values are inferred, and no browser or Gemini request is made.
 
 ## Completed phases
 

@@ -6,13 +6,22 @@ The QA Test Case Analyst Agent helps review legacy QA test cases, identify cover
 
 The Streamlit frontend is a single-page workspace for Excel/CSV upload, validation, test-case organisation, central review, website URL validation, and Playwright code generation. The sidebar contains only the workspace identity. Existing backend services remain independently usable and are reused by the page.
 
-Automation configuration JSON is optional. Upload, analysis, standardisation, suggestions, review, and coverage work without it; cases that require an environment, URLs, verified locators, or approved data references remain ineligible and display configuration blockers. AI features stay opt-in and script generation/export retain central approval, provenance, AST, and path-safety checks. Generated scripts are not executed.
+Automation configuration JSON remains optional for ordinary QA work and for starting a Codegen recording. The main workspace uses the existing central approval queue to associate a Codegen draft with a source row. This recording flow does not require users to configure individual locators. The separate Phase 6 plan-based script-generation/export services continue to require their existing verified configuration, approval, provenance, AST, and path-safety evidence. No generated script is executed.
 
 ## Current single-page workspace
 
-The workflow is displayed inline on one page: upload and preview; **Organise Test Cases** (analysis, standardisation and suggestions); review/approval with bulk review; website URL; and **Generate Playwright Code**. Processing is user-triggered and cached results remain in Streamlit session state. AI rewriting and missing-scenario suggestions require an explicit external-processing opt-in in the Organise section. Central review transitions continue through `ReviewQueueService` and retain audit events.
+The workflow is displayed inline on one page: upload, **Organise Test Cases** (analysis, standardisation and suggestions), review/approval, one **Website URL** field, and **Start Playwright Codegen** for one selected approved source row. AI rewriting and missing-scenario suggestions remain opt-in. Central review transitions continue through `ReviewQueueService` and retain audit events.
 
-Automation configuration JSON remains optional. A URL entered without a verified environment registry is syntax-checked only and does not authorize a website target; cases remain **Needs Configuration**. When a registry is supplied, the URL must pass its exact host/port policy, and verified pages, locators, data references, approval and provenance are still required. The URL is not embedded into generated Python; scripts resolve their configured environment variable at runtime. Generated scripts are AST/provenance validated before display and download, and are never executed by the application.
+The URL is syntax-validated and retained in session state. Production-marked hostnames are blocked, while non-local hosts need explicit authorized non-production confirmation. Codegen requires Playwright and Chromium installed on the machine running Streamlit; it opens a headed browser and Inspector there. Recorded scripts are source-row-linked unapproved drafts. A restricted static AST check gates downloads; these drafts do not enter the plan-based Phase 6 exporter. Entered values are embedded into Codegen output, so use only non-sensitive test data. No scripts are executed by the application.
+
+To enable recording, install project dependencies and the local Chromium browser in the environment that runs Streamlit:
+
+```bash
+pip install -r requirements.txt
+python -m playwright install chromium
+```
+
+The browser and Inspector appear on the Streamlit host machine, not necessarily on the user's computer when the app is remotely hosted. Codegen may not work in a headless server deployment. Cases without a central approval or a completed recording remain labeled for approval, recording, or manual completion.
 
 ## Local setup
 

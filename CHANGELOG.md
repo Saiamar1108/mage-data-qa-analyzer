@@ -1,3 +1,21 @@
+## Three-step Playwright Codegen workflow
+
+- Replaced the main workspace's repeated per-case locator mapping with a three-step upload/organise → saved URL → Codegen recording flow.
+- Added a local Python Codegen controller using an explicit, no-shell subprocess invocation, private temporary output, lifecycle cleanup, and current review-snapshot/approval-event binding to one source row.
+- Added non-production target confirmation, production-marker blocking, non-sensitive-data acknowledgement, same-origin static AST validation, source traceability, and draft download. Codegen drafts remain separate from Phase 6 approved script generation/export.
+- Added Playwright for Python as a dependency; Chromium installation remains an explicit operator setup command. No live browser, website, Gemini, or script execution was used.
+- Offline Codegen and UI tests cover URL/security policy, safe launch construction via a mocked subprocess, source association, approval revocation, AST checks, cleanup, and single-page controls.
+- Verification: focused Codegen/workspace/navigation/automation/export tests passed (46); full offline suite passed (439); compile/import, `pip check`, and `git diff --check` passed.
+
+## Shared website configuration and reviewed step mapping
+
+- Reused the single session-scoped Website URL field across centrally approved cases, retaining HTTP(S) syntax checks and the configured exact host/port policy.
+- Added deterministic source-wording action hints and grouped only exact-normalized module/screen/step matches, with source-row traceability for every grouped occurrence.
+- Reused the existing verified page/locator registry and added safe display of reusable approved test-data reference IDs. No selector, route, URL, or data values are shown.
+- Added human-reviewed bulk mapping approval bound to source, URL, configuration, and mapping signatures. Readiness is refreshed when those inputs change; invalid, stale, or unapproved mappings remain blockers.
+- Added offline tests for shared mapping, source row grouping, suggestions, valid-only bulk approval, URL policy, and readiness refresh. No browser, Gemini request, or live website was used.
+- Verification: focused workspace, automation and export UI tests passed (30); full regression suite passed (423); compile/import, `pip check`, and whitespace checks passed.
+
 ## Phase 8 – Unified AI QA Workspace UI
 
 - Replaced ten separate primary sidebar workflow entries with one five-stage `AI QA Workspace`, plus optional Settings / Advanced Configuration and About destinations.

@@ -3,6 +3,8 @@
 from collections.abc import MutableMapping
 from typing import Any
 
+from src.qa_analyst.ui.codegen_controller import CODEGEN_RECORDING, discard_codegen_recording
+
 
 ACTIVE_RUN_ID = "qa_active_run_id"
 PIPELINE_RESULT = "qa_pipeline_result"
@@ -41,6 +43,8 @@ ORGANIZATION_SOURCE_FINGERPRINT = "qa_organization_source_fingerprint"
 ORGANIZATION_ERROR = "qa_organization_error"
 WEBSITE_URL_WIDGET = "qa_website_url"
 WEBSITE_URL_CONTEXT = "qa_website_url_context"
+AUTOMATION_MAPPING_APPROVALS = "qa_automation_mapping_approvals"
+AUTOMATION_ASSESSMENT_SIGNATURE = "qa_automation_assessment_signature"
 
 _DEFAULTS: dict[str, Any] = {
     ACTIVE_RUN_ID: None,
@@ -78,6 +82,9 @@ _DEFAULTS: dict[str, Any] = {
     ORGANIZATION_SOURCE_FINGERPRINT: None,
     ORGANIZATION_ERROR: None,
     WEBSITE_URL_CONTEXT: None,
+    AUTOMATION_MAPPING_APPROVALS: {},
+    AUTOMATION_ASSESSMENT_SIGNATURE: None,
+    CODEGEN_RECORDING: None,
 }
 
 
@@ -130,6 +137,7 @@ def clear_upload_state(state: MutableMapping[str, Any]) -> None:
 
 def clear_analysis_state(state: MutableMapping[str, Any]) -> None:
     """Remove analysis and derived suggestions for the previous upload."""
+    discard_codegen_recording(state)
     state[ANALYSIS_RESULT] = None
     state[ANALYSIS_SOURCE_FINGERPRINT] = None
     state[ANALYSIS_ERROR] = None
@@ -142,6 +150,8 @@ def clear_analysis_state(state: MutableMapping[str, Any]) -> None:
     state[ORGANIZATION_SOURCE_FINGERPRINT] = None
     state[ORGANIZATION_ERROR] = None
     state[WEBSITE_URL_CONTEXT] = None
+    state[AUTOMATION_MAPPING_APPROVALS] = {}
+    state[AUTOMATION_ASSESSMENT_SIGNATURE] = None
     state.pop(WEBSITE_URL_WIDGET, None)
     invalidate_automation_state(state)
 
@@ -155,6 +165,8 @@ def invalidate_automation_state(state: MutableMapping[str, Any]) -> None:
     state[AUTOMATION_PLANNING_RESULT] = None
     state[AUTOMATION_SOURCE_FINGERPRINT] = None
     state[AUTOMATION_MAPPINGS] = {}
+    state[AUTOMATION_MAPPING_APPROVALS] = {}
+    state[AUTOMATION_ASSESSMENT_SIGNATURE] = None
     state[AUTOMATION_ASSESSED_ENVIRONMENT] = None
     state[SCRIPT_GENERATION_RESULT] = None
     state[SCRIPT_VALIDATION_REPORT] = None

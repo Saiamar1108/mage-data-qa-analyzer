@@ -33,6 +33,8 @@ from src.qa_analyst.ui.session_state import (
     AUTOMATION_ASSESSED_ENVIRONMENT,
     AUTOMATION_CONFIGURATION,
     AUTOMATION_CONFIGURATION_ERROR,
+    AUTOMATION_ASSESSMENT_SIGNATURE,
+    AUTOMATION_MAPPING_APPROVALS,
     AUTOMATION_MAPPINGS,
     AUTOMATION_PLANNING_RESULT,
     AUTOMATION_READINESS_RESULT,
@@ -151,7 +153,7 @@ def render_automation_configuration_panel(*, show_heading: bool = True, expanded
     with st.expander("Optional verified automation registry", expanded=expanded):
         uploaded = st.file_uploader(
             "Automation configuration JSON", type=["json"], key="qa_automation_config_uploader",
-            help="Configuration stays in this session. Selector values, routes, URLs and data references are never displayed.",
+            help="Configuration stays in this session. Selector values, routes, URLs and data reference values are never displayed.",
         )
         if st.button("Load and Validate Configuration", key="qa_load_automation_config"):
             if uploaded is None:
@@ -180,6 +182,9 @@ def render_automation_configuration_panel(*, show_heading: bool = True, expanded
             ("Environments", report[0]),
             ("Pages", report[1]),
             ("Verified locators", report[2]),
+            ("Approved data references", sum(
+                item.approved and item.approval is not None for item in config.test_data_references
+            )),
         ))
         if not any(report):
             st.info("The verified locator registry starts empty. No Mage Data URL, selector or workflow is preconfigured.")
@@ -198,6 +203,8 @@ def _render_registry(config, environment_id: str | None) -> None:
     page_ids = {page.page_id for page in pages}
     locators = [item for item in config.locators
                 if item.page_id in page_ids and (environment_id is None or item.environment_id == environment_id)]
+    data_references = [item for item in config.test_data_references
+                       if environment_id is None or item.environment_id == environment_id]
     with st.expander("Configured pages and locator references", expanded=False):
         render_table([{
             "Page ID": page.page_id,
@@ -212,7 +219,13 @@ def _render_registry(config, environment_id: str | None) -> None:
             "Strategy": locator.strategy.value,
             "Verification": locator.verification_status.value,
         } for locator in locators], empty_message="No locator references are configured. Selector values are intentionally hidden.")
-        st.caption(f"Configured environments in this scope: {len(environments)}. Base URLs, routes and selector values are hidden.")
+        render_table([{
+            "Data reference ID": item.reference_id,
+            "Environment": item.environment_id,
+            "Type": item.reference_type.value,
+            "Approval": "Approved" if item.approved and item.approval is not None else "Not approved",
+        } for item in data_references], empty_message="No reusable test-data references are configured.")
+        st.caption(f"Configured environments in this scope: {len(environments)}. Base URLs, routes, selector values and data reference values are hidden.")
 
 
 def _render_eligibility_notice(cases, approval_check) -> None:
@@ -384,4 +397,6 @@ def _clear_studio_results() -> None:
     st.session_state[AUTOMATION_PLANNING_RESULT] = None
     st.session_state[AUTOMATION_SOURCE_FINGERPRINT] = None
     st.session_state[AUTOMATION_MAPPINGS] = {}
+    st.session_state[AUTOMATION_MAPPING_APPROVALS] = {}
     st.session_state[AUTOMATION_ASSESSED_ENVIRONMENT] = None
+    st.session_state[AUTOMATION_ASSESSMENT_SIGNATURE] = None

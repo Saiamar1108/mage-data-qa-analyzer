@@ -33,7 +33,7 @@ def test_workspace_has_one_upload_area_and_no_wizard_controls():
     assert len(app.file_uploader) == 1
     assert not app.radio
     assert not app.selectbox
-    assert any("Organise the validated test cases" in (item.value or "") for item in app.info)
+    assert any("Complete organisation and central review" in (item.value or "") for item in app.info)
 
 
 def test_single_page_sections_use_plain_workflow_language():
