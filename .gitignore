@@ -1,0 +1,23 @@
+# Environment and credentials
+.env
+.env.*
+!.env.example
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+
+# Local generated reports, scripts, and uploaded data
+/output/*
+!/output/.gitkeep
+/generated/
+/sample_data/*
+!/sample_data/.gitkeep
+
+# Editor and operating system files
+.DS_Store
+.idea/
+.vscode/
