@@ -18,7 +18,10 @@ def render_table(
     if data is None or _is_empty(data):
         st.info(empty_message)
         return
-    st.dataframe(_safe_table_data(data), use_container_width=True, hide_index=True, height=height)
+    dataframe_options = {"use_container_width": True, "hide_index": True}
+    if height is not None:
+        dataframe_options["height"] = height
+    st.dataframe(_safe_table_data(data), **dataframe_options)
 
 
 def _safe_table_data(data: Any) -> Any:
