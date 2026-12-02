@@ -2,7 +2,9 @@
 
 ## Current phase
 
-**Phase 8 – Unified AI QA Workspace UI (complete)**
+**Single-page AI QA Workspace redesign (complete)**
+
+The former stage selector and separate primary navigation destinations are consolidated into one inline workflow. Backend services, review storage, automation configuration validation, script generation, AST validation, and provenance checks remain in place.
 
 ## Completed phases
 
@@ -50,7 +52,7 @@
 - Phase 7.8 – Added a read-only Automation Studio page using existing configuration, central review, readiness and action-planning services. It loads bounded JSON configuration in memory, hides URL/route/selector/data values, collects explicit source-step mappings, and rechecks approval and source snapshots before displaying or planning actions.
 - Phase 7.9 – Added Script Validation & Export UI using existing generation, AST validation, provenance, and safe export services. The page rechecks current source snapshots and approvals before showing code, and the exporter revalidates before writing.
 - Phase 7.10 – Audited the current UI workflow, source-row provenance, approval gates, static validation, runtime host restrictions, and safe export. Added display-only redaction for credential-like source fields and common inline credential patterns at shared tables, review snapshots, and selected direct source displays. Corrected current workflow documentation. Redaction is best-effort; arbitrary unlabeled confidential values are not detectable, and export remains a server-side filesystem write.
-- Phase 8 – Consolidated the primary Streamlit navigation into one five-stage workspace plus optional Settings and About routes. Existing page renderers/controllers are reused; automation configuration remains optional. Review supports confirmed bulk approve/reject for visible pending standardized cases through individual central service transitions, with per-item audit events and automation/script state invalidation.
+- Phase 8 – Initially consolidated the Streamlit workflow into a five-stage workspace with optional Settings and About routes, and added confirmed bulk review. The current single-page redesign below replaces those routes while retaining the page renderers, bulk review service, and automation safeguards.
 ## Phase 6.6.4 verification (historical checkpoint)
 
 - Focused action-data, configuration, planning, generation, AST, export tests: 105 passed.
@@ -272,7 +274,7 @@
 
 ## Phase 7.10 verification
 
-## Phase 8 verification
+## Phase 8 original multi-stage workspace checkpoint (historical)
 
 - Replaced the ten-entry primary sidebar with AI QA Workspace, Settings / Advanced Configuration, and About. The workspace has five session-persistent stages and delegates to existing page renderers/controllers.
 - Analysis and Coverage are selectable within Stage 2. Automation Studio and Script Validation & Export are selectable within Stage 5. Only the selected subview is rendered.
@@ -280,6 +282,16 @@
 - Workspace navigation AppTest: 15 passed. Bulk review and automation/export focused tests: 25 passed. All UI tests: 77 passed. Full regression suite: 425 passed.
 - `compileall` passed; public UI imports passed; `pip check` reported no broken requirements; `git diff --check` passed. AppTest startup, selected-stage behavior, and secondary-page rendering passed as part of the UI suite.
 - No Gemini requests, browser launches, generated-script execution, production access, or dependencies were added.
+
+## Single-page workspace redesign verification
+
+- Replaced the stage selector and multipage routes with one page containing upload/preview, one Organise Test Cases action, inline analysis and suggestion results, central review with existing bulk approval, website URL validation, and Playwright code generation/download.
+- The Organise action reuses Phase 3 analysis and Phase 5 standardisation/improvement controllers. Gemini rewrite and scenario calls occur only after the explicit opt-in checkbox; failures preserve deterministic results.
+- Website URLs are never treated as authorized targets on syntax alone. Without a verified configuration registry they remain syntax-only and cases report Needs Configuration. With a registry, `resolve_environment` enforces its host policy. Existing review approval, action planning, script generation, AST/provenance checks, and validated-script gating are reused.
+- Added regression coverage for the single-page AppTest shell, deterministic organization with duplicate IDs/row traceability, original workbook preservation, and URL/configuration validation.
+- Focused UI tests: 43 passed; all UI test modules and AppTest coverage: 70 passed. Full regression suite: 418 passed. Compile/import and dependency checks passed.
+- Limitations: locator/action mapping remains manual; no locator discovery or browser access is performed. Generated scripts reference the configured URL environment variable and do not embed the URL typed into the UI. Browser execution remains disabled.
+- No Gemini API requests, browser launches, generated-script execution, production system access, dependency additions, or source workbook writes occurred.
 
 - Full pytest suite: 399 passed.
 - Focused affected-page UI regression tests, including redaction, upload preview, review snapshot, coverage, Automation Studio, standardisation, and script export: 46 passed.

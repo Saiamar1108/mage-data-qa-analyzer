@@ -21,9 +21,10 @@ from src.qa_analyst.ui.session_state import (
 from src.qa_analyst.ui.upload_validation import UploadValidationOutcome, validate_uploaded_file
 
 
-def render_excel_upload() -> None:
+def render_excel_upload(*, show_title: bool = True) -> None:
     """Render upload controls and display only results from explicit validation."""
-    st.title("Excel Upload & Validation")
+    if show_title:
+        st.title("Excel Upload & Validation")
     st.caption("Upload a test case workbook to inspect its structure and source traceability.")
 
     with st.form("excel_upload_form", clear_on_submit=False):

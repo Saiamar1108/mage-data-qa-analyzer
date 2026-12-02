@@ -4,6 +4,7 @@ import streamlit as st
 
 from src.qa_analyst.ui.navigation import render_navigation
 from src.qa_analyst.ui.session_state import initialize_session_state
+from src.qa_analyst.ui.workspace_page import render_workspace_page
 
 
 def main() -> None:
@@ -16,6 +17,7 @@ def main() -> None:
     )
     initialize_session_state(st.session_state)
     render_navigation()
+    render_workspace_page()
 
 
 if __name__ == "__main__":

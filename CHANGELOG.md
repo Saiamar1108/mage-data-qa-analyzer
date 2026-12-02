@@ -356,3 +356,11 @@
 - Added eight offline UI/controller tests for approved generation, configuration fingerprint mismatch, revoked approval, row/snapshot provenance, AST display, safe path/collision behavior, export history, and upload invalidation.
 - Focused script UI, Automation Studio, and Phase 6 generation/export tests: 78 passed. Full regression suite: 395 passed. Compile/import, Streamlit AppTest startup, `pip check`, and whitespace inspection passed.
 - No browser or script execution, Gemini call, dependency addition, source/review mutation, or backend generation/validation/export business logic change.
+## Single-page AI QA Workspace redesign
+
+- Consolidated the upload, organise, review, URL, and Playwright code flows into one Streamlit page. Removed the primary multipage workflow navigation while keeping existing backend services and secondary renderers available for tests and reuse.
+- Added one **Organise Test Cases** action that runs existing analysis, standardisation, deterministic improvement suggestions, and central review registration. Optional Gemini improvement/rewrite/scenario operations run only after explicit user opt-in and remain review-only.
+- Added website URL input and Continue validation. A URL without registry configuration is syntax-only and does not unlock automation. A configured URL is checked against the existing exact environment host policy; verified pages/locators and central approval remain required.
+- Added a unified **Generate Playwright Code** action that uses existing readiness, action planning, generation, AST validation, and live provenance checks. Only currently validated scripts are displayed/downloadable. Scripts are not executed.
+- Added offline controller and AppTest coverage for organization, duplicate-ID source-row identity, source preservation, URL host policy, malformed URLs, and single-page navigation.
+- Verification: focused UI tests passed (43); all UI test modules/AppTest coverage passed (70); full regression suite passed (418). Compile/import and dependency checks passed. No live Gemini requests, browser launches, script execution, production access, or dependency changes.

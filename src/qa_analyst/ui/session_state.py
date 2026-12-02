@@ -37,6 +37,10 @@ SCRIPT_LAST_EXPORT = "qa_script_last_export"
 SCRIPT_SOURCE_FINGERPRINT = "qa_script_source_fingerprint"
 WORKSPACE_STAGE = "qa_workspace_stage"
 WORKSPACE_AUTOMATION_VIEW = "qa_workspace_automation_view"
+ORGANIZATION_SOURCE_FINGERPRINT = "qa_organization_source_fingerprint"
+ORGANIZATION_ERROR = "qa_organization_error"
+WEBSITE_URL_WIDGET = "qa_website_url"
+WEBSITE_URL_CONTEXT = "qa_website_url_context"
 
 _DEFAULTS: dict[str, Any] = {
     ACTIVE_RUN_ID: None,
@@ -71,6 +75,9 @@ _DEFAULTS: dict[str, Any] = {
     SCRIPT_SOURCE_FINGERPRINT: None,
     WORKSPACE_STAGE: "Upload Test Cases",
     WORKSPACE_AUTOMATION_VIEW: "Readiness & Action Planning",
+    ORGANIZATION_SOURCE_FINGERPRINT: None,
+    ORGANIZATION_ERROR: None,
+    WEBSITE_URL_CONTEXT: None,
 }
 
 
@@ -132,6 +139,10 @@ def clear_analysis_state(state: MutableMapping[str, Any]) -> None:
     state[SCENARIO_RESULT] = None
     state[SUGGESTION_SOURCE_FINGERPRINT] = None
     state[SUGGESTION_ERRORS] = {}
+    state[ORGANIZATION_SOURCE_FINGERPRINT] = None
+    state[ORGANIZATION_ERROR] = None
+    state[WEBSITE_URL_CONTEXT] = None
+    state.pop(WEBSITE_URL_WIDGET, None)
     invalidate_automation_state(state)
 
 

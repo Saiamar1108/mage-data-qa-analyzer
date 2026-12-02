@@ -144,10 +144,11 @@ def render_automation_studio_page() -> None:
     st.warning("Automation Studio only creates plans. It does not generate or execute scripts, launch browsers, or call Gemini.")
 
 
-def render_automation_configuration_panel():
+def render_automation_configuration_panel(*, show_heading: bool = True, expanded: bool = True):
     """Render the optional configuration editor shared with Advanced Settings."""
-    st.subheader("Automation configuration")
-    with st.expander("Load and inspect registry", expanded=True):
+    if show_heading:
+        st.subheader("Automation configuration")
+    with st.expander("Optional verified automation registry", expanded=expanded):
         uploaded = st.file_uploader(
             "Automation configuration JSON", type=["json"], key="qa_automation_config_uploader",
             help="Configuration stays in this session. Selector values, routes, URLs and data references are never displayed.",

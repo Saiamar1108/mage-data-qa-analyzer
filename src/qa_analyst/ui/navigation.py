@@ -2,10 +2,6 @@
 
 import streamlit as st
 
-from src.qa_analyst.ui.about_page import render_about_page
-from src.qa_analyst.ui.settings_page import render_settings_page
-from src.qa_analyst.ui.workspace_page import render_workspace_page
-
 
 _THEME_CSS = """
 <style>
@@ -238,37 +234,13 @@ button[kind="secondary"]:disabled {
 
 
 def render_navigation() -> None:
-    """Build a minimal sidebar around the single multi-stage QA workspace."""
+    """Render the shared theme and minimal, non-navigational sidebar."""
     st.markdown(_THEME_CSS, unsafe_allow_html=True)
-    pages = [
-        st.Page(
-            render_workspace_page,
-            title="AI QA Workspace",
-            icon=":material/biotech:",
-            url_path="workspace",
-            default=True,
-        ),
-        st.Page(
-            render_settings_page,
-            title="Settings / Advanced Configuration",
-            icon=":material/settings:",
-            url_path="settings",
-        ),
-        st.Page(
-            render_about_page,
-            title="About",
-            icon=":material/info:",
-            url_path="about",
-        ),
-    ]
-
     with st.sidebar:
         st.markdown("# Mage Data")
-        st.caption("QA Test Case Analyst")
+        st.markdown("**AI QA Workspace**")
         st.divider()
-
-    navigation = st.navigation(pages, position="sidebar", expanded=True)
-    navigation.run()
+        st.caption("Upload · organise · review · automate")
 
 
 def _url_path(title: str) -> str:

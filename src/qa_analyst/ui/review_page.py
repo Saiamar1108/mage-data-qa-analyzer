@@ -38,20 +38,22 @@ _STATUS_FILTERS = {
 }
 
 
-def render_review_page(service=None) -> None:
+def render_review_page(service=None, *, compact: bool = False, allow_registration: bool = True) -> None:
     """Display the unified queue and forms whose decisions delegate to service."""
-    st.title("Review & Approval")
-    st.caption("Review immutable suggestions, record decisions, and retain an auditable history.")
+    if not compact:
+        st.title("Review & Approval")
+        st.caption("Review immutable suggestions, record decisions, and retain an auditable history.")
     review_service = service or get_review_service()
 
-    with st.expander("Current analysis results", expanded=False):
-        st.caption("Register current generated results explicitly. Existing queue entries are preserved.")
-        if st.button("Add Current Results to Review Queue", key="qa_register_review_results"):
-            try:
-                sync_current_results(st.session_state, review_service)
-                st.success("Current results were added or matched to their existing immutable review records.")
-            except (ReviewUIError, ReviewStateError, ValueError, OSError, sqlite3.Error):
-                st.error("Current results could not be added. Check that standardization or suggestions were generated for this upload.")
+    if allow_registration:
+        with st.expander("Current analysis results", expanded=False):
+            st.caption("Register current generated results explicitly. Existing queue entries are preserved.")
+            if st.button("Add Current Results to Review Queue", key="qa_register_review_results"):
+                try:
+                    sync_current_results(st.session_state, review_service)
+                    st.success("Current results were added or matched to their existing immutable review records.")
+                except (ReviewUIError, ReviewStateError, ValueError, OSError, sqlite3.Error):
+                    st.error("Current results could not be added. Check that standardization or suggestions were generated for this upload.")
 
     try:
         all_items = refresh_queue(st.session_state, review_service)

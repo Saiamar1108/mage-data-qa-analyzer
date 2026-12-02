@@ -4,13 +4,15 @@ The QA Test Case Analyst Agent helps review legacy QA test cases, identify cover
 
 ## Current application scope
 
-The Streamlit frontend is a single five-stage workspace for Excel upload, analysis, organisation and improvement, central review, and Playwright script preparation/export. Optional Settings / Advanced Configuration and About destinations remain in the minimal sidebar. The original backend services remain independently usable and are reused by each workflow stage.
+The Streamlit frontend is a single-page workspace for Excel/CSV upload, validation, test-case organisation, central review, website URL validation, and Playwright code generation. The sidebar contains only the workspace identity. Existing backend services remain independently usable and are reused by the page.
 
 Automation configuration JSON is optional. Upload, analysis, standardisation, suggestions, review, and coverage work without it; cases that require an environment, URLs, verified locators, or approved data references remain ineligible and display configuration blockers. AI features stay opt-in and script generation/export retain central approval, provenance, AST, and path-safety checks. Generated scripts are not executed.
 
-## Phase 8 – Unified AI QA workspace
+## Current single-page workspace
 
-The primary route is `AI QA Workspace`, with five remembered session stages: Upload Test Cases, Analyse Test Cases, Organise & Improve, Review & Approve, and Generate Playwright Scripts. Analysis includes a separate Coverage Analysis view; automation combines Readiness & Action Planning with Script Validation & Export. Each selected stage calls its existing page/controller and is the only workflow stage rendered, so changing stages does not rerun hidden analysis or AI operations. Review supports confirmed bulk approval/rejection of selected Pending Review standardized cases; decisions remain individual central service transitions with per-item audit events. Approval changes invalidate cached automation plans and scripts. The Settings route reuses the existing bounded configuration loader and validator. Session state is browser-session only; upload changes continue to invalidate derived results, and downstream services recheck approval and provenance.
+The workflow is displayed inline on one page: upload and preview; **Organise Test Cases** (analysis, standardisation and suggestions); review/approval with bulk review; website URL; and **Generate Playwright Code**. Processing is user-triggered and cached results remain in Streamlit session state. AI rewriting and missing-scenario suggestions require an explicit external-processing opt-in in the Organise section. Central review transitions continue through `ReviewQueueService` and retain audit events.
+
+Automation configuration JSON remains optional. A URL entered without a verified environment registry is syntax-checked only and does not authorize a website target; cases remain **Needs Configuration**. When a registry is supplied, the URL must pass its exact host/port policy, and verified pages, locators, data references, approval and provenance are still required. The URL is not embedded into generated Python; scripts resolve their configured environment variable at runtime. Generated scripts are AST/provenance validated before display and download, and are never executed by the application.
 
 ## Local setup
 
