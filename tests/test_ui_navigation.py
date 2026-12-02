@@ -2,7 +2,11 @@
 
 from pathlib import Path
 
+import pytest
 from streamlit.testing.v1 import AppTest
+
+from src.qa_analyst.ui.navigation import _THEME_CSS
+from src.qa_analyst.ui.pages import PAGES
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -28,3 +32,23 @@ def test_upload_page_shows_explicit_empty_state_and_validate_controls():
         "Validate uploaded file", "Clear upload",
     ]
     assert any("No file has been validated" in (item.value or "") for item in app.info)
+
+
+def test_theme_defines_high_contrast_sidebar_navigation_and_active_state():
+    assert "--qa-navy: #102a43" in _THEME_CSS
+    assert '[data-testid="stSidebarNavLink"]' in _THEME_CSS
+    assert '[aria-current="page"]' in _THEME_CSS
+    assert ":focus-visible" in _THEME_CSS
+    assert "color: #ffffff !important" in _THEME_CSS
+    assert "--qa-muted: #4b6075" in _THEME_CSS
+
+
+@pytest.mark.parametrize("page_index", (2, 3, 9), ids=("test-case-analysis", "duplicate-detection", "settings"))
+def test_placeholder_navigation_pages_render_without_runtime_errors(page_index):
+    app = AppTest.from_string(
+        "from src.qa_analyst.ui.pages import PAGES, render_placeholder\n"
+        f"render_placeholder(PAGES[{page_index}])"
+    ).run()
+
+    assert app.exception == []
+    assert app.title[0].value == PAGES[page_index].title
