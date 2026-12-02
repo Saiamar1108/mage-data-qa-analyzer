@@ -15,7 +15,7 @@ from src.qa_analyst.automation.configuration import (
     validate_automation_configuration,
 )
 from src.qa_analyst.automation.configuration_models import AutomationConfiguration
-from src.qa_analyst.automation.models import SourceIdentity, StepReadinessEvidence
+from src.qa_analyst.automation.models import AutomationReadinessContext, SourceIdentity, StepReadinessEvidence
 from src.qa_analyst.automation.readiness import assess_automation_readiness
 from src.qa_analyst.automation.readiness_adapter import build_readiness_context
 from src.qa_analyst.generation.review_queue import ReviewQueueService
@@ -98,7 +98,7 @@ def assess_for_state(
     state: MutableMapping[str, Any],
     review_queue: ReviewQueueService,
     *,
-    environment_id: str,
+    environment_id: str | None,
     mappings: Mapping[SourceIdentity, Mapping[str, Any]],
     environ: Mapping[str, str] | None = None,
 ):
@@ -110,10 +110,16 @@ def assess_for_state(
         raise AutomationStudioError("The loaded automation configuration is invalid. Reload a corrected registry.")
 
     contexts = {}
+    if not config.environments:
+        contexts = {
+            SourceIdentity(case.source_filename, case.worksheet_name, case.excel_row_number):
+                AutomationReadinessContext(configuration_available=False)
+            for case in cases
+        }
     for case in cases:
         identity = SourceIdentity(case.source_filename, case.worksheet_name, case.excel_row_number)
         selection = mappings.get(identity)
-        if not selection or not selection.get("page_id"):
+        if not config.environments or not selection or not selection.get("page_id"):
             continue
         try:
             contexts[identity] = build_readiness_context(

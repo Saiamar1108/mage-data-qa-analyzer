@@ -35,6 +35,8 @@ SCRIPT_VALIDATION_REPORT = "qa_script_validation_report"
 SCRIPT_EXPORT_HISTORY = "qa_script_export_history"
 SCRIPT_LAST_EXPORT = "qa_script_last_export"
 SCRIPT_SOURCE_FINGERPRINT = "qa_script_source_fingerprint"
+WORKSPACE_STAGE = "qa_workspace_stage"
+WORKSPACE_AUTOMATION_VIEW = "qa_workspace_automation_view"
 
 _DEFAULTS: dict[str, Any] = {
     ACTIVE_RUN_ID: None,
@@ -67,6 +69,8 @@ _DEFAULTS: dict[str, Any] = {
     SCRIPT_EXPORT_HISTORY: (),
     SCRIPT_LAST_EXPORT: None,
     SCRIPT_SOURCE_FINGERPRINT: None,
+    WORKSPACE_STAGE: "Upload Test Cases",
+    WORKSPACE_AUTOMATION_VIEW: "Readiness & Action Planning",
 }
 
 

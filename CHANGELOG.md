@@ -1,3 +1,11 @@
+## Phase 8 – Unified AI QA Workspace UI
+
+- Replaced ten separate primary sidebar workflow entries with one five-stage `AI QA Workspace`, plus optional Settings / Advanced Configuration and About destinations.
+- Added a remembered step selector and progress indicator. The selected stage delegates to the existing upload, analysis/coverage, standardisation/suggestions, review, automation planning, or script validation/export page. Hidden stages are not rendered, avoiding automatic processing when users change workflow steps.
+- Added shared optional automation configuration settings using the existing bounded JSON loader and validation. Missing configuration does not block analysis/review/coverage and does not infer website details or test data.
+- Added AppTest coverage for the five-stage navigation, selected-stage rendering, minimal sidebar routes, Settings and About startup.
+- No backend workflow logic, Gemini settings, browser execution, generated-script execution, or dependencies changed.
+
 ## Phase 7.10 – Final End-to-End Application Audit
 
 - Audited the Streamlit workflow, session-state invalidation, central approval/provenance checks, runtime host guards, AST validation, and safe script export. No confirmed approval or script-export bypass was found in the reviewed paths.

@@ -230,6 +230,30 @@ def test_automation_studio_page_shows_empty_registry_without_running_backend(mon
     assert any("Run standardisation" in item.value for item in app.info)
 
 
+def test_automation_studio_assesses_approved_cases_without_configuration(monkeypatch, tmp_path):
+    from src.qa_analyst.ui import automation_studio_page
+
+    state, cases = _state()
+    service, _items = _approved_service(tmp_path, cases)
+    monkeypatch.setattr(automation_studio_page, "get_review_service", lambda: service)
+    app = AppTest.from_string(
+        "from src.qa_analyst.ui.automation_studio_page import render_automation_studio_page\n"
+        "render_automation_studio_page()"
+    )
+    for key, value in state.items():
+        app.session_state[key] = value
+    app.run()
+    assert app.exception == []
+    assert any("Automation configuration is optional" in item.value for item in app.info)
+    assert any(button.label == "Assess Readiness Without Configuration" for button in app.button)
+
+    next(button for button in app.button if button.label == "Assess Readiness Without Configuration").click().run()
+    assert app.exception == []
+    assert any(metric.label == AutomationReadinessStatus.NEEDS_CONFIGURATION.value for metric in app.metric)
+    assert not any(button.label == "Plan Actions for Ready Cases" for button in app.button)
+    assert any("No URLs, locators, or test data have been inferred" in item.value for item in app.info)
+
+
 def test_configuration_and_page_never_render_selector_or_url_values(monkeypatch, tmp_path):
     from src.qa_analyst.ui import automation_studio_page
 

@@ -100,6 +100,22 @@ def test_ready_case_requires_approved_record_and_verified_evidence(tmp_path):
     assert assessment.blockers == ()
 
 
+def test_complete_case_without_automation_configuration_needs_configuration(tmp_path):
+    case = _standardized_case()
+    result = _assess(tmp_path, case, AutomationReadinessContext(configuration_available=False))
+    assessment = result.assessments[0]
+
+    assert assessment.status is AutomationReadinessStatus.NEEDS_CONFIGURATION
+    assert any(item.code == "automation_configuration_missing" for item in assessment.blockers)
+
+
+def test_missing_source_information_without_configuration_still_needs_manual_review(tmp_path):
+    case = _standardized_case(preconditions=None)
+    result = _assess(tmp_path, case, AutomationReadinessContext(configuration_available=False))
+
+    assert result.assessments[0].status is AutomationReadinessStatus.NEEDS_MANUAL_REVIEW
+
+
 def test_partial_readiness_for_explicit_manual_step(tmp_path):
     case = _standardized_case()
 

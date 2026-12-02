@@ -141,6 +141,12 @@ def _case_readiness(
         ))
 
     explicitly_not_suitable = bool(context.not_suitable_reason and context.not_suitable_reason.strip())
+    if not context.configuration_available:
+        add_blocker(
+            "automation_configuration_missing",
+            "No automation configuration was supplied; verified environment, application URL, pages, locators, and test-data references are unavailable.",
+            field_name="configuration",
+        )
     if explicitly_not_suitable:
         add_blocker(
             "explicitly_not_suitable",
@@ -247,8 +253,13 @@ def _case_readiness(
             unresolved_steps += 1
 
     blocking_codes = {item.code for item in findings if item.kind is ReadinessFindingKind.BLOCKER}
+    source_information_codes = {
+        "missing_scenario", "missing_steps", "missing_expected_result", "preconditions_unconfirmed",
+    }
     if explicitly_not_suitable:
         status = AutomationReadinessStatus.NOT_SUITABLE
+    elif not context.configuration_available and not blocking_codes.intersection(source_information_codes):
+        status = AutomationReadinessStatus.NEEDS_CONFIGURATION
     elif manual_steps and mapped_steps and not unresolved_steps and not blocking_codes.intersection({
         "missing_scenario", "missing_steps", "missing_expected_result", "preconditions_unconfirmed",
         "base_url_missing_or_invalid", "base_url_unverified", "test_data_requirement_unknown",

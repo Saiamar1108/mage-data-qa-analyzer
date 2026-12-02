@@ -4,7 +4,13 @@ The QA Test Case Analyst Agent helps review legacy QA test cases, identify cover
 
 ## Current application scope
 
-The project includes the Python backend and a Streamlit interface for Excel upload/validation, QA analysis, standardisation and suggestions, review and approval, coverage analysis, automation readiness/action planning, and static script validation/export. The dedicated Test Case Analysis, Duplicate Detection, and Settings navigation entries remain placeholders; related analysis views are available in the dashboard. Backend services continue to be usable independently.
+The Streamlit frontend is a single five-stage workspace for Excel upload, analysis, organisation and improvement, central review, and Playwright script preparation/export. Optional Settings / Advanced Configuration and About destinations remain in the minimal sidebar. The original backend services remain independently usable and are reused by each workflow stage.
+
+Automation configuration JSON is optional. Upload, analysis, standardisation, suggestions, review, and coverage work without it; cases that require an environment, URLs, verified locators, or approved data references remain ineligible and display configuration blockers. AI features stay opt-in and script generation/export retain central approval, provenance, AST, and path-safety checks. Generated scripts are not executed.
+
+## Phase 8 – Unified AI QA workspace
+
+The primary route is `AI QA Workspace`, with five remembered session stages: Upload Test Cases, Analyse Test Cases, Organise & Improve, Review & Approve, and Generate Playwright Scripts. Analysis includes a separate Coverage Analysis view; automation combines Readiness & Action Planning with Script Validation & Export. Each selected stage calls its existing page/controller and is the only workflow stage rendered, so changing stages does not rerun hidden analysis or AI operations. The Settings route reuses the existing bounded configuration loader and validator. Session state is browser-session only; upload changes continue to invalidate derived results, and downstream services recheck approval and provenance.
 
 ## Local setup
 

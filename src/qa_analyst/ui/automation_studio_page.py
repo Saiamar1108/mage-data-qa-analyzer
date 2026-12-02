@@ -55,7 +55,7 @@ def render_automation_studio_page() -> None:
         return
 
     st.write(f"**Source:** {safe_display_text(st.session_state['qa_active_upload']['filename'])} · {len(cases):,} standardized cases")
-    config = _configuration_panel()
+    config = render_automation_configuration_panel()
     service = get_review_service()
     approval_check = assess_automation_readiness(cases, service)
     approved = frozenset(SourceIdentity(*item.source_reference.key) for item in approval_check.assessments)
@@ -70,35 +70,45 @@ def render_automation_studio_page() -> None:
                 "Reason": item.explanation,
             } for item in approval_check.ineligible_cases])
 
-    if not config.environments:
-        st.info("The verified automation registry is empty. Add approved environments, pages and locator references to a valid configuration file to continue.")
-        return
-    environment_labels = {item.environment_id: item.name for item in config.environments}
-    environment_id = st.selectbox(
-        "Environment", tuple(environment_labels),
-        format_func=lambda identifier: f"{environment_labels[identifier]} ({identifier})",
-        key="qa_automation_environment",
-    )
-    environment = next(item for item in config.environments if item.environment_id == environment_id)
-    st.caption(
-        f"Browser: {environment.browser.value} · Base URL reference: {environment.base_url_environment_variable} · "
-        f"Host policy entries: {len(environment.allowed_hosts)} · Browser execution: disabled"
-    )
-
-    _render_registry(config, environment_id)
+    configuration_available = bool(config.environments)
+    if not configuration_available:
+        st.info(
+            "Automation configuration is optional. QA analysis, standardisation, review, and coverage work without it. "
+            "You can still assess approved cases; cases needing a website URL, environment, verified page or locator, "
+            "or test-data reference will be marked Needs Configuration."
+        )
+        environment_id = None
+        _render_registry(config, None)
+    else:
+        environment_labels = {item.environment_id: item.name for item in config.environments}
+        environment_id = st.selectbox(
+            "Environment", tuple(environment_labels),
+            format_func=lambda identifier: f"{environment_labels[identifier]} ({identifier})",
+            key="qa_automation_environment",
+        )
+        environment = next(item for item in config.environments if item.environment_id == environment_id)
+        st.caption(
+            f"Browser: {environment.browser.value} · Base URL reference: {environment.base_url_environment_variable} · "
+            f"Host policy entries: {len(environment.allowed_hosts)} · Browser execution: disabled"
+        )
+        _render_registry(config, environment_id)
     approved_cases = tuple(
         case for case in cases
         if SourceIdentity(case.source_filename, case.worksheet_name, case.excel_row_number) in approved
     )
     if approved_cases:
-        st.subheader("Reviewed source-step mappings")
-        st.caption("Map each source step explicitly. Unclassified steps remain blockers. Only verified page and locator references are selectable.")
-        with st.form("qa_automation_readiness_form"):
-            for case in approved_cases:
-                _render_case_mapping(case, config, environment_id)
-            assess_clicked = st.form_submit_button("Assess Readiness", type="primary")
+        if configuration_available:
+            st.subheader("Reviewed source-step mappings")
+            st.caption("Map each source step explicitly. Unclassified steps remain blockers. Only verified page and locator references are selectable.")
+            with st.form("qa_automation_readiness_form"):
+                for case in approved_cases:
+                    _render_case_mapping(case, config, environment_id)
+                assess_clicked = st.form_submit_button("Assess Readiness", type="primary")
+            mappings = _collect_mappings(approved_cases, config, environment_id) if assess_clicked else None
+        else:
+            assess_clicked = st.button("Assess Readiness Without Configuration", type="primary", key="qa_assess_without_config")
+            mappings = {}
         if assess_clicked:
-            mappings = _collect_mappings(approved_cases, config, environment_id)
             try:
                 result = assess_for_state(
                     st.session_state, service, environment_id=environment_id, mappings=mappings,
@@ -118,7 +128,7 @@ def render_automation_studio_page() -> None:
     if readiness is not None:
         current_eligibility = assess_automation_readiness(cases, service)
         _render_readiness(readiness, current_eligibility)
-        if st.button("Plan Actions for Ready Cases", type="primary", key="qa_automation_plan_actions"):
+        if configuration_available and st.button("Plan Actions for Ready Cases", type="primary", key="qa_automation_plan_actions"):
             try:
                 plan = plan_for_state(
                     st.session_state, service, environment_id=environment_id,
@@ -126,13 +136,16 @@ def render_automation_studio_page() -> None:
                 st.success(f"Action planning completed: {len(plan.plans)} plan(s) created; {len(plan.exclusions)} case(s) excluded.")
             except AutomationStudioError as exc:
                 st.error(str(exc))
+        if not configuration_available:
+            st.info("Action planning requires a valid environment, verified page and locator configuration. No URLs, locators, or test data have been inferred.")
         latest = current_studio_results(st.session_state, environment_id=environment_id)
         if latest and latest[1] is not None:
             _render_plans(latest[1], cases, service)
     st.warning("Automation Studio only creates plans. It does not generate or execute scripts, launch browsers, or call Gemini.")
 
 
-def _configuration_panel():
+def render_automation_configuration_panel():
+    """Render the optional configuration editor shared with Advanced Settings."""
     st.subheader("Automation configuration")
     with st.expander("Load and inspect registry", expanded=True):
         uploaded = st.file_uploader(
@@ -172,6 +185,10 @@ def _configuration_panel():
         else:
             _render_registry(config, None)
     return st.session_state.get(AUTOMATION_CONFIGURATION) or empty_automation_configuration()
+
+
+# Keep the former private name available for existing local tests/callers.
+_configuration_panel = render_automation_configuration_panel
 
 
 def _render_registry(config, environment_id: str | None) -> None:

@@ -2,7 +2,7 @@
 
 ## Current phase
 
-**Phase 7.10 – Final End-to-End Application Audit (complete)**
+**Phase 8 – Unified AI QA Workspace UI (complete)**
 
 ## Completed phases
 
@@ -50,6 +50,7 @@
 - Phase 7.8 – Added a read-only Automation Studio page using existing configuration, central review, readiness and action-planning services. It loads bounded JSON configuration in memory, hides URL/route/selector/data values, collects explicit source-step mappings, and rechecks approval and source snapshots before displaying or planning actions.
 - Phase 7.9 – Added Script Validation & Export UI using existing generation, AST validation, provenance, and safe export services. The page rechecks current source snapshots and approvals before showing code, and the exporter revalidates before writing.
 - Phase 7.10 – Audited the current UI workflow, source-row provenance, approval gates, static validation, runtime host restrictions, and safe export. Added display-only redaction for credential-like source fields and common inline credential patterns at shared tables, review snapshots, and selected direct source displays. Corrected current workflow documentation. Redaction is best-effort; arbitrary unlabeled confidential values are not detectable, and export remains a server-side filesystem write.
+- Phase 8 – Consolidated the primary Streamlit navigation into one five-stage workspace plus optional Settings and About routes. Existing page renderers/controllers are reused; automation configuration remains optional.
 ## Phase 6.6.4 verification (historical checkpoint)
 
 - Focused action-data, configuration, planning, generation, AST, export tests: 105 passed.
@@ -67,7 +68,7 @@
 
 ## Pending
 
-- Phase 7.10 audit is complete. Generated-script execution and browser launch remain disabled; the dedicated Test Case Analysis, Duplicate Detection, and Settings pages are placeholders.
+- No further implementation phase is authorized yet. Generated-script execution and browser launch remain disabled. Session state is temporary; review reviewer identity is not authenticated, and script export remains a server-side filesystem write.
 
 ## Files created or modified
 
@@ -98,6 +99,7 @@
 - Pytest import configuration: `pytest.ini`.
 - Local data/output placeholders: `sample_data/.gitkeep`, `output/.gitkeep`.
 - Phase 7.2 UI foundation: `src/qa_analyst/ui/navigation.py`, `session_state.py`, `pages.py`, shared components under `src/qa_analyst/ui/components/`, and the updated `app.py` entry point.
+- Phase 8 workspace UI: `src/qa_analyst/ui/workspace_page.py`, `settings_page.py`, and `about_page.py`; updated navigation/session state and UI navigation tests.
 - Phase 7.2 documentation: `README.md`, `ARCHITECTURE.md`, `PROJECT_STATUS.md`, and `CHANGELOG.md` updated with the UI foundation and the Phase 6.6.5 workspace discrepancy.
 - Phase 7.2.1 backend/tests: `src/qa_analyst/automation/provenance.py`, `tests/test_automation_script_generation.py`, and `tests/test_automation_script_export.py`.
 - Phase 7.2.1 documentation: `README.md`, `ARCHITECTURE.md`, `PROJECT_STATUS.md`, and `CHANGELOG.md` updated with verified implementation and actual test results.
@@ -269,6 +271,15 @@
 - No backend generation/validation/export business logic, dependencies, Gemini settings, source workbook, review records, or browser execution were changed.
 
 ## Phase 7.10 verification
+
+## Phase 8 verification
+
+- Replaced the ten-entry primary sidebar with AI QA Workspace, Settings / Advanced Configuration, and About. The workspace has five session-persistent stages and delegates to existing page renderers/controllers.
+- Analysis and Coverage are selectable within Stage 2. Automation Studio and Script Validation & Export are selectable within Stage 5. Only the selected subview is rendered.
+- Automation JSON remains optional. Shared settings reuse the existing bounded configuration loader and validator; missing configuration does not block non-automation stages.
+- Workspace navigation AppTest: 15 passed. All UI tests: 73 passed. Full regression suite: 421 passed.
+- `compileall` passed; public UI imports passed; `pip check` reported no broken requirements; `git diff --check` passed. AppTest startup, selected-stage behavior, and secondary-page rendering passed as part of the UI suite.
+- No Gemini requests, browser launches, generated-script execution, production access, or dependencies were added.
 
 - Full pytest suite: 399 passed.
 - Focused affected-page UI regression tests, including redaction, upload preview, review snapshot, coverage, Automation Studio, standardisation, and script export: 46 passed.

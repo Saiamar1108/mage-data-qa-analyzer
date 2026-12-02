@@ -89,6 +89,7 @@ class AutomationReadinessContext:
     test_data_available: bool | None = None
     step_evidence: tuple[StepReadinessEvidence, ...] = ()
     not_suitable_reason: str | None = field(default=None, repr=False)
+    configuration_available: bool = True
 
 
 @dataclass(frozen=True)
