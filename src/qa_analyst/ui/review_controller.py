@@ -16,6 +16,7 @@ from src.qa_analyst.ui.session_state import (
     SCENARIO_RESULT,
     STANDARDIZED_CASES,
     SUGGESTION_SOURCE_FINGERPRINT,
+    invalidate_automation_state,
 )
 
 
@@ -89,4 +90,6 @@ def perform_review_action(
         service.add_comment(item_id, comment or "")
     else:
         raise ReviewUIError("Unsupported review action.")
+    if action in {"approve", "reject", "clarify"}:
+        invalidate_automation_state(state)
     return refresh_queue(state, service)

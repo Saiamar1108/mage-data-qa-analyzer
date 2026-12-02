@@ -65,9 +65,16 @@ def test_workspace_renders_only_the_selected_stage_without_running_analysis():
     ),
 )
 def test_all_workspace_stages_render_with_safe_prerequisite_states(stage):
+    source = "from src.qa_analyst.ui.workspace_page import render_workspace_page\n"
+    if stage == "Review & Approve":
+        source += (
+            "from src.qa_analyst.ui import review_page\n"
+            "review_page.get_review_service = lambda: type('EmptyService', (), "
+            "{'list_queue': lambda self, **kwargs: ()})()\n"
+        )
+    source += "render_workspace_page()"
     app = AppTest.from_string(
-        "from src.qa_analyst.ui.workspace_page import render_workspace_page\n"
-        "render_workspace_page()"
+        source
     ).run()
     app.radio[0].set_value(stage).run()
 

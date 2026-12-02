@@ -3,7 +3,9 @@
 - Replaced ten separate primary sidebar workflow entries with one five-stage `AI QA Workspace`, plus optional Settings / Advanced Configuration and About destinations.
 - Added a remembered step selector and progress indicator. The selected stage delegates to the existing upload, analysis/coverage, standardisation/suggestions, review, automation planning, or script validation/export page. Hidden stages are not rendered, avoiding automatic processing when users change workflow steps.
 - Added shared optional automation configuration settings using the existing bounded JSON loader and validation. Missing configuration does not block analysis/review/coverage and does not infer website details or test data.
-- Added AppTest coverage for the five-stage navigation, selected-stage rendering, minimal sidebar routes, Settings and About startup.
+- Added confirmed bulk approval and rejection for visible pending standardized cases using the existing review service, with per-item audit events, fresh queue checks, immediate queue refresh, and downstream automation/script cache invalidation.
+- Added AppTest coverage for the five-stage navigation, selected-stage rendering, minimal sidebar routes, Settings and About startup. Bulk review tests cover confirm/reason requirements, Select All, partial selection, duplicate IDs, pre-approved exclusion, per-item audit history, queue refresh, and stale automation/script invalidation.
+- Verification checkpoint after bulk review: all UI tests passed (77); full suite passed (425).
 - No backend workflow logic, Gemini settings, browser execution, generated-script execution, or dependencies changed.
 
 ## Phase 7.10 – Final End-to-End Application Audit

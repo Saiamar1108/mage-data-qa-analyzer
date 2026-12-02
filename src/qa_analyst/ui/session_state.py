@@ -132,6 +132,14 @@ def clear_analysis_state(state: MutableMapping[str, Any]) -> None:
     state[SCENARIO_RESULT] = None
     state[SUGGESTION_SOURCE_FINGERPRINT] = None
     state[SUGGESTION_ERRORS] = {}
+    invalidate_automation_state(state)
+
+
+def invalidate_automation_state(state: MutableMapping[str, Any]) -> None:
+    """Clear cached readiness, plans, generated scripts, and current export result.
+
+    Published files and the append-only session export history are left intact.
+    """
     state[AUTOMATION_READINESS_RESULT] = None
     state[AUTOMATION_PLANNING_RESULT] = None
     state[AUTOMATION_SOURCE_FINGERPRINT] = None

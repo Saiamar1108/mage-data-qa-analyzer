@@ -18,6 +18,7 @@ from src.qa_analyst.ui.review_controller import (
     refresh_queue,
     sync_current_results,
 )
+from src.qa_analyst.ui.safe_display import safe_display_text
 from src.qa_analyst.ui.safe_display import safe_display_json
 from src.qa_analyst.ui.session_state import REVIEW_ACTION_MESSAGE, REVIEW_ACTION_NONCE
 
@@ -29,7 +30,12 @@ _CATEGORY_LABELS = {
     ReviewCategory.MISSING_SCENARIO: "Missing Scenario",
 }
 _CATEGORY_BY_LABEL = {label: category for category, label in _CATEGORY_LABELS.items()}
-_STATUS_BY_LABEL = {status.value: status for status in ReviewStatus}
+_STATUS_FILTERS = {
+    "Pending": ReviewStatus.PENDING_REVIEW,
+    "Approved": ReviewStatus.APPROVED,
+    "Rejected": ReviewStatus.REJECTED,
+    "Needs Clarification": ReviewStatus.NEEDS_CLARIFICATION,
+}
 
 
 def render_review_page(service=None) -> None:
@@ -62,17 +68,17 @@ def render_review_page(service=None) -> None:
         return
 
     categories = sorted({_CATEGORY_LABELS[item.category] for item in all_items})
-    statuses = sorted({item.status.value for item in all_items})
     modules = sorted({item.module_name for item in all_items if item.module_name})
     screens = sorted({item.screen_name for item in all_items if item.screen_name})
     filter_columns = st.columns(4)
     category_filter = filter_columns[0].selectbox("Category", ["All", *categories], key="qa_review_category")
-    status_filter = filter_columns[1].selectbox("Status", ["All", *statuses], key="qa_review_status")
+    status_options = ["All", *_STATUS_FILTERS]
+    status_filter = filter_columns[1].selectbox("Status", status_options, key="qa_review_status")
     module_filter = filter_columns[2].selectbox("Module", ["All", *modules], key="qa_review_module")
     screen_filter = filter_columns[3].selectbox("Screen", ["All", *screens], key="qa_review_screen")
 
     category = _CATEGORY_BY_LABEL.get(category_filter)
-    status = _STATUS_BY_LABEL.get(status_filter)
+    status = _STATUS_FILTERS.get(status_filter)
     items = refresh_queue(
         st.session_state, review_service,
         category=category, status=status,
@@ -81,6 +87,7 @@ def render_review_page(service=None) -> None:
     )
     st.metric("Queue items", len(items))
     render_table([_queue_row(item) for item in items], empty_message="No review items match the selected filters.")
+    _render_bulk_review(items, review_service)
     if not items:
         return
 
@@ -88,7 +95,138 @@ def render_review_page(service=None) -> None:
     selected_label = st.selectbox("Select an item to review", list(labels), key="qa_review_selected_item")
     item_id = labels[selected_label]
     selected = next(item for item in items if item.review_item_id == item_id)
-    _render_item(selected, review_service)
+    with st.expander("Individual review details", expanded=False):
+        _render_item(selected, review_service)
+
+
+def _render_bulk_review(items: tuple[UnifiedReviewItem, ...], service) -> None:
+    """Offer confirmed bulk actions for visible, centrally Pending standard cases."""
+    pending = tuple(
+        item for item in items
+        if item.category is ReviewCategory.STANDARDIZED_CASE
+        and item.status is ReviewStatus.PENDING_REVIEW
+    )
+    nonce = st.session_state.get(REVIEW_ACTION_NONCE, 0)
+    prefix = "qa_bulk_standardized_case_"
+    keys = {item.review_item_id: f"{prefix}{nonce}_{item.review_item_id}" for item in pending}
+    for key in tuple(st.session_state):
+        if key.startswith(prefix) and key not in keys.values():
+            st.session_state.pop(key, None)
+
+    st.subheader("Bulk review · standardized cases")
+    st.caption("Only visible Pending Review standardized records are selectable. Source filename, worksheet, and Excel row distinguish duplicate or missing case IDs.")
+    if st.button("Select All Pending", key=f"qa_select_all_pending_{nonce}", disabled=not pending):
+        for item in pending:
+            st.session_state[keys[item.review_item_id]] = True
+
+    for item in pending:
+        source = item.source_references[0] if item.source_references else None
+        selection_label = (
+            f"Select · {safe_display_text(source.source_filename)} · "
+            f"{safe_display_text(source.worksheet_name)} · row {source.original_row_number}"
+            if source else f"Select · {item.review_item_id}"
+        )
+        left, details = st.columns([1, 5], vertical_alignment="center")
+        left.checkbox(selection_label, key=keys[item.review_item_id])
+        details.markdown(
+            f"**{safe_display_text(_case_title(item))}**  \n"
+            f"{safe_display_text(item.module_name or 'Module not provided')} · "
+            f"{safe_display_text(item.screen_name or 'Screen not provided')}"
+        )
+
+    selected_ids = tuple(
+        item.review_item_id for item in pending if st.session_state.get(keys[item.review_item_id], False)
+    )
+    st.markdown(f"**{len(selected_ids)} selected**")
+    if not selected_ids:
+        return
+
+    confirm_approve = st.checkbox(
+        f"Confirm approval of {len(selected_ids)} selected standardized case(s)",
+        key=f"qa_confirm_bulk_approve_{nonce}",
+    )
+    if st.button("Approve Selected", type="primary", key=f"qa_bulk_approve_{nonce}"):
+        if not confirm_approve:
+            st.warning("Confirm the selected approvals before submitting.")
+        else:
+            _apply_bulk_decision(service, selected_ids, action="approve")
+
+    rejection_reason = st.text_area(
+        "Rejection reason for selected cases (required)",
+        key=f"qa_bulk_rejection_reason_{nonce}",
+    )
+    confirm_reject = st.checkbox(
+        f"Confirm rejection of {len(selected_ids)} selected standardized case(s)",
+        key=f"qa_confirm_bulk_reject_{nonce}",
+    )
+    if st.button("Reject Selected", key=f"qa_bulk_reject_{nonce}"):
+        if not confirm_reject:
+            st.warning("Confirm the selected rejections before submitting.")
+        elif not rejection_reason.strip():
+            st.warning("A rejection reason is required for bulk rejection.")
+        else:
+            _apply_bulk_decision(service, selected_ids, action="reject", reason=rejection_reason)
+
+
+def _apply_bulk_decision(
+    service,
+    selected_ids: tuple[str, ...],
+    *,
+    action: str,
+    reason: str | None = None,
+) -> None:
+    """Recheck central Pending state, then apply one audited service action per item."""
+    state = st.session_state
+    try:
+        fresh_pending = service.list_queue(
+            category=ReviewCategory.STANDARDIZED_CASE,
+            status=ReviewStatus.PENDING_REVIEW,
+        )
+    except (ReviewStateError, OSError, ValueError, sqlite3.Error):
+        st.error("The current review state could not be checked. No bulk action was applied.")
+        return
+
+    eligible = {item.review_item_id for item in fresh_pending}
+    applied = 0
+    skipped = 0
+    failed = 0
+    for item_id in selected_ids:
+        if item_id not in eligible:
+            skipped += 1
+            continue
+        try:
+            perform_review_action(
+                state, service, item_id=item_id, action=action, reason=reason,
+            )
+            applied += 1
+        except (ReviewStateError, ReviewUIError, ValueError, OSError, sqlite3.Error):
+            failed += 1
+
+    try:
+        refresh_queue(state, service)
+    except (ReviewStateError, OSError, ValueError, sqlite3.Error):
+        st.error("Some decisions may have been recorded, but the queue could not be refreshed. Reload the review stage to verify current status.")
+        return
+
+    verb = "approved" if action == "approve" else "rejected"
+    messages = []
+    if applied:
+        messages.append(f"{applied} standardized case(s) {verb}. Each decision was recorded in central review history.")
+    if skipped or failed:
+        messages.append(f"{skipped + failed} selected case(s) were not changed because their current review state had changed or the review service rejected the action.")
+    state[REVIEW_ACTION_MESSAGE] = " ".join(messages) or "No selected cases were changed because none remain Pending Review."
+    state[REVIEW_ACTION_NONCE] = state.get(REVIEW_ACTION_NONCE, 0) + 1
+    st.rerun()
+
+
+def _case_title(item: UnifiedReviewItem) -> str:
+    """Return a safe, known title field from a standardized snapshot."""
+    content = item.content
+    for key in ("scenario", "original_scenario", "title"):
+        value = content.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return "Scenario text not provided"
 
 
 def _queue_row(item: UnifiedReviewItem) -> dict[str, object]:

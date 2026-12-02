@@ -50,7 +50,7 @@
 - Phase 7.8 – Added a read-only Automation Studio page using existing configuration, central review, readiness and action-planning services. It loads bounded JSON configuration in memory, hides URL/route/selector/data values, collects explicit source-step mappings, and rechecks approval and source snapshots before displaying or planning actions.
 - Phase 7.9 – Added Script Validation & Export UI using existing generation, AST validation, provenance, and safe export services. The page rechecks current source snapshots and approvals before showing code, and the exporter revalidates before writing.
 - Phase 7.10 – Audited the current UI workflow, source-row provenance, approval gates, static validation, runtime host restrictions, and safe export. Added display-only redaction for credential-like source fields and common inline credential patterns at shared tables, review snapshots, and selected direct source displays. Corrected current workflow documentation. Redaction is best-effort; arbitrary unlabeled confidential values are not detectable, and export remains a server-side filesystem write.
-- Phase 8 – Consolidated the primary Streamlit navigation into one five-stage workspace plus optional Settings and About routes. Existing page renderers/controllers are reused; automation configuration remains optional.
+- Phase 8 – Consolidated the primary Streamlit navigation into one five-stage workspace plus optional Settings and About routes. Existing page renderers/controllers are reused; automation configuration remains optional. Review supports confirmed bulk approve/reject for visible pending standardized cases through individual central service transitions, with per-item audit events and automation/script state invalidation.
 ## Phase 6.6.4 verification (historical checkpoint)
 
 - Focused action-data, configuration, planning, generation, AST, export tests: 105 passed.
@@ -277,7 +277,7 @@
 - Replaced the ten-entry primary sidebar with AI QA Workspace, Settings / Advanced Configuration, and About. The workspace has five session-persistent stages and delegates to existing page renderers/controllers.
 - Analysis and Coverage are selectable within Stage 2. Automation Studio and Script Validation & Export are selectable within Stage 5. Only the selected subview is rendered.
 - Automation JSON remains optional. Shared settings reuse the existing bounded configuration loader and validator; missing configuration does not block non-automation stages.
-- Workspace navigation AppTest: 15 passed. All UI tests: 73 passed. Full regression suite: 421 passed.
+- Workspace navigation AppTest: 15 passed. Bulk review and automation/export focused tests: 25 passed. All UI tests: 77 passed. Full regression suite: 425 passed.
 - `compileall` passed; public UI imports passed; `pip check` reported no broken requirements; `git diff --check` passed. AppTest startup, selected-stage behavior, and secondary-page rendering passed as part of the UI suite.
 - No Gemini requests, browser launches, generated-script execution, production access, or dependencies were added.
 
