@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Web app | DemoShop</title>
+<link rel="stylesheet" href="/style.css"></head>
+<body><header><nav aria-label="Main">
+<a href="/index.html">Home</a> <a href="/products.html">Products</a> <a href="/contact.html">Contact</a>
+<a href="/login.html">Sign in</a> <a href="/account.html">Account</a> <a href="/cart.html">Cart</a>
+<a href="/about.html">About</a> <a href="/members.html">Members</a> <a href="/app.html">App</a> <a href="/careers.html">Careers</a> <a href="/logout.html">Log out</a>
+<a href="https://example.com/">Partner site</a>
+</nav></header><main><h1>DemoShop web app</h1>
+<div id="app-nav">
+  <button type="button" data-route="#/dashboard">Dashboard</button>
+  <button type="button" data-route="#/reports">Reports</button>
+  <button type="button" data-route="#/help">Help</button>
+</div>
+<div id="view"></div>
+<button type="button" id="tip">Next tip</button> <span id="tip-text">Tip 1</span>
+<script>
+const views = {
+  "#/dashboard": () => '<h2>Dashboard</h2><p>3 open tasks</p>',
+  "#/help": () => '<h2>Help centre</h2><label for="q">Search help</label><input id="q" type="search" placeholder="Search articles">',
+};
+function render() {
+  const h = location.hash || "#/dashboard";
+  const m = h.match(/^#\/reports(?:\/(\d+))?$/);
+  if (m) {
+    const n = Number(m[1] || 1);
+    document.getElementById('view').innerHTML = `<h2>Reports</h2><p>Page ${n}</p>
+      <label for="report-name">Report name</label><input id="report-name" required minlength="3">
+      <button type="button" id="more" onclick="location.hash='#/reports/${n + 1}'">Load more</button>`;
+  } else {
+    document.getElementById('view').innerHTML = (views[h] || views["#/dashboard"])();
+  }
+}
+for (const b of document.querySelectorAll('[data-route]')) b.onclick = () => { location.hash = b.dataset.route; };
+let tip = 1; document.getElementById('tip').onclick = () => { document.getElementById('tip-text').textContent = 'Tip ' + (++tip); };
+window.addEventListener('hashchange', render); render();
+</script></main>
+<footer>DemoShop is a local test fixture for the AutoTest prototype.</footer></body></html>

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Sign in | DemoShop</title>
+<link rel="stylesheet" href="/style.css"></head>
+<body><header><nav aria-label="Main">
+<a href="/index.html">Home</a> <a href="/products.html">Products</a> <a href="/contact.html">Contact</a>
+<a href="/login.html">Sign in</a> <a href="/account.html">Account</a> <a href="/cart.html">Cart</a>
+<a href="/about.html">About</a> <a href="/members.html">Members</a> <a href="/app.html">App</a> <a href="/careers.html">Careers</a> <a href="/logout.html">Log out</a>
+<a href="https://example.com/">Partner site</a>
+</nav></header><main><h1>Sign in</h1>
+<form id="login">
+<label for="username">Username</label>
+<input id="username" name="username" required autocomplete="username">
+<label for="password">Password</label>
+<input id="password" name="password" type="password" required minlength="6" autocomplete="current-password">
+<button type="submit">Sign in</button>
+</form>
+<form id="otp-form" hidden>
+<p>Enter the 6-digit code from your authenticator app (demo code: 246810).</p>
+<label for="otp">Verification code</label>
+<input id="otp" name="otp" inputmode="numeric" pattern="[0-9]{6}" required autocomplete="one-time-code">
+<button type="submit">Verify</button>
+</form>
+<p id="login-msg" role="alert"></p>
+<a href="/forgot.html">Forgot password?</a>
+<script>
+const msg = document.getElementById("login-msg");
+document.getElementById("login").addEventListener("submit", e => {
+  e.preventDefault();
+  if (e.target.username.value === "demo" && e.target.password.value === "demo123") {
+    e.target.hidden = true;
+    document.getElementById("otp-form").hidden = false;
+    msg.textContent = "Password accepted. Enter your verification code.";
+  } else {
+    msg.textContent = "Invalid username or password.";
+  }
+});
+document.getElementById("otp-form").addEventListener("submit", e => {
+  e.preventDefault();
+  if (e.target.otp.value === "246810") {
+    localStorage.setItem("demo_session", "s-" + Math.random().toString(36).slice(2));
+    location.href = "/members.html";
+  } else {
+    msg.textContent = "Invalid verification code.";
+  }
+});
+</script></main>
+<footer>DemoShop is a local test fixture for the AutoTest prototype.</footer></body></html>

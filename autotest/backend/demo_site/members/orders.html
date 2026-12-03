@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>My orders | DemoShop</title>
+<link rel="stylesheet" href="/style.css"><script>if (!localStorage.getItem("demo_session")) location.replace("/login.html");</script></head>
+<body><header><nav aria-label="Main">
+<a href="/index.html">Home</a> <a href="/products.html">Products</a> <a href="/contact.html">Contact</a>
+<a href="/login.html">Sign in</a> <a href="/account.html">Account</a> <a href="/cart.html">Cart</a>
+<a href="/about.html">About</a> <a href="/members.html">Members</a> <a href="/app.html">App</a> <a href="/careers.html">Careers</a> <a href="/logout.html">Log out</a>
+<a href="https://example.com/">Partner site</a>
+</nav></header><main><h1>My orders</h1>
+<table><tr><th>Order</th><th>Status</th></tr><tr><td>#1001</td><td>Shipped</td></tr></table>
+<button type="button" id="actions" aria-haspopup="menu" aria-expanded="false" aria-controls="actions-menu">Order actions</button>
+<ul role="menu" id="actions-menu" hidden>
+  <li role="menuitem" tabindex="-1" id="export">Export as CSV</li>
+  <li role="menuitem" tabindex="-1" id="track">Track shipment</li>
+  <li role="menuitem" tabindex="-1" id="cancel-order" onclick="document.body.dataset.cancelled='yes'">Cancel order</li>
+</ul>
+<p id="orders-msg" role="status"></p>
+<script>
+const btn = document.getElementById('actions'), menu = document.getElementById('actions-menu');
+btn.onclick = () => { menu.hidden = !menu.hidden; btn.setAttribute('aria-expanded', !menu.hidden); };
+document.getElementById('export').onclick = () => document.getElementById('orders-msg').textContent = 'Export started';
+document.getElementById('track').onclick = () => document.getElementById('orders-msg').textContent = 'Shipment is in transit';
+</script></main>
+<footer>DemoShop is a local test fixture for the AutoTest prototype.</footer></body></html>

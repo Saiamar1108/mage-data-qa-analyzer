@@ -1,0 +1,5 @@
+body{font-family:system-ui,sans-serif;margin:0;color:#1f2933}
+header{background:#1f2933;padding:12px 24px}header a{color:#fff;margin-right:14px;text-decoration:none}
+main{max-width:720px;margin:24px auto;padding:0 16px}form{display:grid;gap:8px;max-width:360px}
+button,.btn{padding:8px 14px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer}
+#delete-account,#pay{background:#b91c1c}footer{color:#6b7280;text-align:center;margin:40px 0;font-size:13px}

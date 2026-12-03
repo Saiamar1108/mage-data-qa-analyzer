@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Home | DemoShop</title>
+<link rel="stylesheet" href="/style.css"></head>
+<body><header><nav aria-label="Main">
+<a href="/index.html">Home</a> <a href="/products.html">Products</a> <a href="/contact.html">Contact</a>
+<a href="/login.html">Sign in</a> <a href="/account.html">Account</a> <a href="/cart.html">Cart</a>
+<a href="/about.html">About</a> <a href="/members.html">Members</a> <a href="/app.html">App</a> <a href="/careers.html">Careers</a> <a href="/logout.html">Log out</a>
+<a href="https://example.com/">Partner site</a>
+</nav></header><main><h1>Welcome to DemoShop</h1>
+<p>Browse our small catalogue of practice products.</p>
+<a class="btn" href="/products.html">Shop now</a>
+<section><h2>Newsletter</h2>
+<form id="newsletter">
+<label for="news-email">Email address</label>
+<input id="news-email" name="email" type="email" required placeholder="you@example.com">
+<button type="submit">Subscribe</button>
+</form><p id="news-msg" role="status"></p></section>
+<script>
+document.getElementById("newsletter").addEventListener("submit", e => {
+  e.preventDefault();
+  document.getElementById("news-msg").textContent = "Thanks for subscribing!";
+});
+</script></main>
+<footer>DemoShop is a local test fixture for the AutoTest prototype.</footer></body></html>

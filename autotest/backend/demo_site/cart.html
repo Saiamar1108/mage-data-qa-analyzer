@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Cart | DemoShop</title>
+<link rel="stylesheet" href="/style.css"></head>
+<body><header><nav aria-label="Main">
+<a href="/index.html">Home</a> <a href="/products.html">Products</a> <a href="/contact.html">Contact</a>
+<a href="/login.html">Sign in</a> <a href="/account.html">Account</a> <a href="/cart.html">Cart</a>
+<a href="/about.html">About</a> <a href="/members.html">Members</a> <a href="/app.html">App</a> <a href="/careers.html">Careers</a> <a href="/logout.html">Log out</a>
+<a href="https://example.com/">Partner site</a>
+</nav></header><main><h1>Your cart</h1>
+<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Blue Mug</td><td>1</td></tr></table>
+<label for="coupon">Coupon code</label>
+<input id="coupon" name="coupon" maxlength="12" placeholder="SAVE10">
+<button type="button" onclick="document.getElementById('coupon-msg').textContent='Coupon applied'">Apply coupon</button>
+<p id="coupon-msg" role="status"></p>
+<button type="button" id="pay" onclick="document.body.dataset.paid='yes'">Pay now</button></main>
+<footer>DemoShop is a local test fixture for the AutoTest prototype.</footer></body></html>

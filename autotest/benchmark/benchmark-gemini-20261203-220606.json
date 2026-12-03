@@ -1,0 +1,140 @@
+{
+  "generated_at": "2026-12-03T16:36:06+00:00",
+  "mode": "gemini",
+  "model": "gemini-3.5-flash-lite",
+  "total_seconds": 316.1,
+  "discovery": {
+    "screens": 20,
+    "pages": 15,
+    "states": 5,
+    "page_recall_pct": 100.0,
+    "auth_page_recall_pct": 100.0,
+    "state_recall_pct": 100.0,
+    "missed_pages": [],
+    "missed_states": [],
+    "unexpected_pages": [],
+    "unexpected_states": [],
+    "duplicate_fingerprints": 0,
+    "safety_violations": [],
+    "exploration_warnings": [],
+    "seconds": 242.9
+  },
+  "generation": {
+    "cases_accepted": 82,
+    "by_source": {
+      "gemini": 80,
+      "heuristic": 2
+    },
+    "proposed": {
+      "gemini": 86,
+      "heuristic": 2
+    },
+    "valid_pct": {
+      "gemini": 93.0,
+      "heuristic": 100.0
+    },
+    "rejected_by_source": {
+      "gemini": 6
+    },
+    "gemini_rejection_reasons": {
+      "credential handling": 2,
+      "unknown element id": 4
+    },
+    "priority_P": 54,
+    "priority_blank": 28,
+    "categories": {
+      "navigation": 37,
+      "positive": 34,
+      "validation": 8,
+      "boundary": 3
+    },
+    "fallback_screens": [],
+    "fallback_reasons": [],
+    "gemini_usage": {
+      "calls": 26,
+      "retries": 8,
+      "failures": 0,
+      "prompt_tokens": 27003,
+      "output_tokens": 14235,
+      "total_tokens": 41238,
+      "latency_s": 211.73,
+      "errors": [],
+      "cost": {
+        "usd": null,
+        "note": "Set GEMINI_PRICE_INPUT_PER_M and GEMINI_PRICE_OUTPUT_PER_M to estimate cost."
+      }
+    },
+    "rejected_examples": [
+      "Rejected: [S04/gemini] 'Password minimum length validation': Step 2 (fill): sensitive field 'Password' must use secret_env, not a literal.",
+      "Rejected: [S04/gemini] 'Verification code pattern validation': Step 2 (fill): sensitive field 'Verification code' must use secret_env, not a literal.",
+      "Rejected: [S10/gemini] 'Verify notifications tab elements are visible': Step 2 (expect_visible): unknown element 'S16'.",
+      "Rejected: [S10/gemini] 'Toggle email product news checkbox': Step 2 (check): unknown element 'S17'.",
+      "Rejected: [S10/gemini] 'Navigate to My orders from members area': Step 2 (click): unknown element 'S13'.",
+      "Rejected: [S10/gemini] 'Navigate to Home from members area': Step 2 (click): unknown element 'S01'."
+    ]
+  },
+  "locators": {
+    "elements_checked": 263,
+    "unique_on_reload": 263,
+    "accuracy_pct": 100.0,
+    "used_in_cases": 72,
+    "used_unresolved": [],
+    "unresolved": []
+  },
+  "execution": {
+    "repeats": 3,
+    "per_run": [
+      {
+        "total": 82,
+        "passed": 79,
+        "failed": 2,
+        "skipped": 1,
+        "error": 0,
+        "pass_rate": 97.5,
+        "flaky": 0,
+        "stable_pass_rate": 97.5,
+        "seconds": 22.8
+      },
+      {
+        "total": 82,
+        "passed": 79,
+        "failed": 2,
+        "skipped": 1,
+        "error": 0,
+        "pass_rate": 97.5,
+        "flaky": 0,
+        "stable_pass_rate": 97.5,
+        "seconds": 24.0
+      },
+      {
+        "total": 82,
+        "passed": 79,
+        "failed": 2,
+        "skipped": 1,
+        "error": 0,
+        "pass_rate": 97.5,
+        "flaky": 0,
+        "stable_pass_rate": 97.5,
+        "seconds": 23.0
+      }
+    ],
+    "outcome_consistency_pct": 100.0,
+    "flaky_cases_any_run": [],
+    "locator_failures_any_run": [],
+    "defects_detected": [
+      "/careers.html",
+      "/forgot.html"
+    ],
+    "defects_expected": [
+      "/careers.html",
+      "/forgot.html"
+    ],
+    "false_failures": [],
+    "skipped": [
+      {
+        "case": "TC-017",
+        "message": "Credential AUTOTEST_OTP not provided (set it as an environment variable)"
+      }
+    ]
+  }
+}

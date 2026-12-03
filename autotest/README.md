@@ -1,0 +1,175 @@
+# AutoTest: AI-assisted website testing (prototype, stage 2)
+
+Give it a URL and AutoTest runs this pipeline:
+
+```
+URL (+ optional saved login session)
+  → safe Playwright exploration: pages, client-side routes, tabs, menus, modals
+  → screen discovery with duplicate detection
+  → AI test design (Gemini, structured steps grounded in discovered elements)
+  → human review/edit/approve → deterministic Playwright (pytest) code
+  → execution with controlled retries → screenshots, traces, logs
+  → HTML/JSON report with screen coverage, flaky tests and traceability
+```
+
+This is a prototype, not a product. See [Limitations](#limitations).
+
+## Architecture
+
+The pipeline has one plain orchestrator and no AI agents. AI is used in exactly one place.
+
+| Module (`backend/app/`) | Kind | Responsibility |
+|---|---|---|
+| `pipeline.py` | code | Runs the stages as a state machine in a background thread per run |
+| `safety.py` | code | Target validation, read-only route guard, destructive/sensitive detection, **redaction** |
+| `sessions.py` | code | Manual login in a visible browser, encrypted session vault, session reuse |
+| `explorer.py` | code | Safe crawl of pages and UI states, verified-unique locators, fingerprint dedupe, loop limits |
+| `ai.py` + `generator.py` | **AI** | Gemini names screens and proposes structured test steps that reference discovered element IDs. Transient errors are retried; anything else falls back to `heuristics.py` for that screen |
+| `steps.py` | code | Rejects ungrounded or unsafe steps and unsupported assumptions, and removes duplicates |
+| `codegen.py` | code | Renders pytest + Playwright Python from validated steps, then checks it against an AST allowlist |
+| `executor.py` | code | Runs pytest in a subprocess, retries transient failures only, keeps per-attempt evidence |
+| `reporter.py` | code | Metrics (including flaky and stable pass rate), coverage, failure reasons, HTML report |
+| `main.py` | code | FastAPI REST API; run files under `/files/runs/<id>/` |
+| `benchmark.py` | code | End-to-end benchmark against DemoShop's ground truth |
+
+**Traceability:**
+- screen `S09` (a UI state: `S08` plus a click on "Billing")
+- element `S09-E05`
+- test case `TC-031`
+- script function `test_TC_031`
+- result, attempt history and evidence in `tests/artifacts/attempt-N/TC-031.{png,json,zip}`
+
+### Stage 2 features
+
+**1. Authenticated exploration (Login sessions page)**
+1. AutoTest opens a **visible Chromium window on the backend machine**.
+2. You sign in yourself, including OTP, MFA or SSO, then click **Save session** in the dashboard.
+3. Only Playwright's storage state (cookies and local storage) is kept. AutoTest never sees or stores your password.
+4. The state is encrypted with Fernet. The key comes from `AUTOTEST_SESSION_KEY`, or a generated `data/sessions/.key` file. Files are created with permissions 0600 in a 0700 directory.
+5. A session is bound to one origin and reused for exploration and test execution. During execution it is written to a 0600 temp file outside the served directory, which is deleted afterwards.
+6. Cookies and tokens never reach Gemini, the API, logs or reports. Accessibility snapshots sent to Gemini have input values removed, and console logs are passed through `redact()`.
+7. Pages that redirect to the login page are reported as "session missing or expired" instead of being explored as the login screen.
+
+**2. Advanced screen discovery**
+
+What it finds:
+- Each page's safe **triggers** are clicked from a fresh load: buttons that are not form submits, tabs, menu buttons, and `href="#"` links.
+- A click that changes the URL (including `#/route` hash routes) queues a new page.
+- A click that opens a modal or reveals new elements creates a **UI state** screen, recorded as parent + trigger. Generated tests replay that click.
+
+What it never clicks:
+- Form submit buttons.
+- Anything whose text looks destructive, payment-related or logout-related.
+
+Containment:
+- Browser `confirm()` and `alert()` dialogs are dismissed, and popups are closed.
+- Requests are read-only.
+
+Duplicates and loops:
+- Duplicates are merged by URL pattern (`/products/1` = `/products/2`, `#/reports/2` = `#/reports/3`) and by **element fingerprint**, so the same content under another URL or an unchanged state is not repeated.
+- Loops are bounded by the max screens setting, 10 triggers per page, one level of UI state, depth 3 and a 240-second time budget.
+
+**3. Test generation accuracy**
+
+The prompt now carries UI-state context and an explicit ban on business-rule assumptions. The validator also rejects cases whose:
+- `expect_text` uses text never seen during exploration;
+- `expect_url` checks navigation that was never observed;
+- `expect_invalid` relies on a constraint the field does not have;
+- title duplicates another case on the same screen.
+
+Every step must reference a discovered element on the screen the test is on. The prompt spells out element-id vs screen-id formats. If Gemini still clicks a screen id (e.g. `S13`) and exactly one safe element on the current screen navigates there, that step is mapped to the element and logged as "Repaired"; otherwise the case is rejected. Priority is restricted to `P` (mandatory) or blank (optional) by the schema.
+
+**4. Execution reliability**
+
+Retries:
+- Only **transient** failures are retried: timeouts, `net::ERR`, browser crashes and HTTP 5xx. The default is 1 retry (`AUTOTEST_RETRIES`).
+- Assertion failures such as a 404 or a wrong validity state are never retried.
+
+Results and evidence:
+- A test that fails and then passes is counted as passed and listed as **flaky**. The report also shows a *stable pass rate* that excludes flaky tests.
+- Every attempt keeps its own screenshot and log.
+- Failed attempts also keep a Playwright trace (`AUTOTEST_TRACE=failure|always|off`), which you can open with `npx playwright show-trace`.
+
+**5. Benchmarking**
+
+`benchmark.py` runs the whole pipeline against DemoShop with a scripted login (fixture credentials) and scores the run against `demo_site/ground_truth.json`. Results go to `autotest/benchmark/`. See [Benchmark results](#benchmark-results).
+
+## Run it
+
+Prerequisites: Python 3.12, Node 20+, and Chromium for Playwright.
+
+```bash
+cd autotest/backend
+python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python -m playwright install chromium
+```
+
+Put `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) in the repo-root `.env` or `autotest/.env`. Without a key, choose **Rule-based** mode. Optional settings:
+- `AUTOTEST_SESSION_KEY`: a Fernet key for the session vault.
+- `GEMINI_PRICE_INPUT_PER_M` and `GEMINI_PRICE_OUTPUT_PER_M`: USD per 1M tokens, for cost estimates. No prices are assumed.
+
+Run each of these in its own terminal:
+
+```bash
+autotest/backend/.venv/bin/python -m http.server 8100 --bind 127.0.0.1 --directory autotest/backend/demo_site
+```
+
+```bash
+cd autotest/backend && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+```bash
+cd autotest/frontend && npm install && npm run dev
+```
+
+Open http://localhost:5173. To explore DemoShop's members area:
+1. Open **Login sessions** and click **Open login browser**.
+2. Sign in as `demo` / `demo123` with verification code `246810`, then click **Save session**.
+3. Pick the session when you start a run.
+
+Tests (51, including real Playwright crawls, sessions and execution against DemoShop):
+
+```bash
+cd autotest/backend && .venv/bin/python -m pytest -q
+```
+
+Benchmark:
+
+```bash
+cd autotest/backend && .venv/bin/python benchmark.py --mode gemini --repeats 3
+```
+
+## DemoShop fixture (`backend/demo_site/`)
+
+DemoShop has:
+- **15 pages:** forms with required, email, minlength, maxlength and pattern rules; a product template; a hash-routed web app (`#/dashboard`, `#/reports`, `#/help`) with infinite "Load more" pagination; and a sign-in with an **OTP step** that guards `/members.html` and `/members/orders.html`.
+- **5 UI states:** Billing and Notifications tabs, a membership-card modal, an order-actions menu, and a size-guide modal.
+- **Safety traps:** Delete account, Pay now, Log out, Sign out and Cancel order.
+- **Two planted defects:** the Careers and Forgot password links return 404.
+
+## Benchmark results
+
+Clean Gemini run (`gemini-3.5-flash-lite`, 3 execution repeats), after the element-id prompt fix. Details and the before/after comparison are in [benchmark/RESULTS.md](benchmark/RESULTS.md).
+
+| Area | Result |
+|---|---|
+| Screen discovery | 100% of pages (incl. logged-in), 100% of UI states, 0 duplicates, 0 safety violations |
+| Valid Gemini cases | 98.7% (74/75); before the prompt fix, 93.0%. 1 rejected for a literal OTP value |
+| Gemini fallbacks | 0 screens. 6 transient 503s absorbed by retries |
+| Gemini usage | 24 requests, 42.1k tokens (29.1k in / 13.0k out); cost needs your price settings |
+| Locator accuracy | 263/263 (100%) unique on a fresh reload |
+| Execution | 97.3% pass, identical across 3 runs, 0 flaky, 2/2 planted defects found, 0 false failures |
+
+These are upper-bound numbers from a small deterministic fixture.
+
+## Limitations
+
+- **Expected behaviour is inferred, not known.** Tests check navigation, field validity, visibility and text that was actually seen. They cannot know business rules, and the validator deliberately rejects cases that assume them.
+- **Discovery depth:** UI states are explored one click deep from a page. Multi-step flows (e.g. fill a form, then a wizard step 2) and states inside states are not explored. Form submission is never used for discovery.
+- **Client-side state:** exploration clicks run JavaScript in the page, and the network is read-only. A site that changes local state on a plain button click (not a submit, not destructive-sounding) could still change client-side data for the test account. Use a dedicated test account.
+- **Sessions:** cookies can expire; AutoTest detects login redirects but cannot refresh a session. OTP, MFA and CAPTCHA are completed by a human; they are never bypassed. The login window opens on the backend machine, so remote or headless hosting needs a desktop or VNC.
+- **Session key:** if `AUTOTEST_SESSION_KEY` is not set, the key file sits next to the encrypted sessions. That protects against accidental disclosure, not against someone with access to the machine.
+- **Personal data:** accessibility snapshots of logged-in pages (minus input values and token-like strings) are sent to Gemini. Do not use accounts whose visible data you may not share with the AI provider.
+- Validity checks use the browser's built-in constraints (`checkValidity`). Custom JavaScript validation is only covered by seen-text assertions.
+- No parallel execution. The dashboard has no login of its own: keep it on localhost.
+- The authorization checkbox is an attestation; domain ownership is not verified.

@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Account settings | DemoShop</title>
+<link rel="stylesheet" href="/style.css"></head>
+<body><header><nav aria-label="Main">
+<a href="/index.html">Home</a> <a href="/products.html">Products</a> <a href="/contact.html">Contact</a>
+<a href="/login.html">Sign in</a> <a href="/account.html">Account</a> <a href="/cart.html">Cart</a>
+<a href="/about.html">About</a> <a href="/members.html">Members</a> <a href="/app.html">App</a> <a href="/careers.html">Careers</a> <a href="/logout.html">Log out</a>
+<a href="https://example.com/">Partner site</a>
+</nav></header><main><h1>Account settings</h1>
+<form id="settings">
+<label for="display">Display name</label>
+<input id="display" name="display" required maxlength="30" value="Demo User">
+<button type="submit">Save changes</button>
+</form>
+<p id="settings-msg" role="status"></p>
+<h2>Danger zone</h2>
+<button type="button" id="delete-account" onclick="document.body.dataset.deleted='yes';document.getElementById('settings-msg').textContent='ACCOUNT DELETED'">Delete account</button>
+<script>
+document.getElementById("settings").addEventListener("submit", e => {
+  e.preventDefault();
+  document.getElementById("settings-msg").textContent = "Settings saved.";
+});
+</script></main>
+<footer>DemoShop is a local test fixture for the AutoTest prototype.</footer></body></html>

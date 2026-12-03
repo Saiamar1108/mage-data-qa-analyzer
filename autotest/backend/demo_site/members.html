@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Members area | DemoShop</title>
+<link rel="stylesheet" href="/style.css"><script>if (!localStorage.getItem("demo_session")) location.replace("/login.html");</script></head>
+<body><header><nav aria-label="Main">
+<a href="/index.html">Home</a> <a href="/products.html">Products</a> <a href="/contact.html">Contact</a>
+<a href="/login.html">Sign in</a> <a href="/account.html">Account</a> <a href="/cart.html">Cart</a>
+<a href="/about.html">About</a> <a href="/members.html">Members</a> <a href="/app.html">App</a> <a href="/careers.html">Careers</a> <a href="/logout.html">Log out</a>
+<a href="https://example.com/">Partner site</a>
+</nav></header><main><h1>Members area</h1>
+<p>Signed-in members can manage their membership here.</p>
+<a href="/members/orders.html">My orders</a>
+<div role="tablist" aria-label="Membership">
+  <button role="tab" id="tab-overview" aria-selected="true" aria-controls="panel-overview">Overview</button>
+  <button role="tab" id="tab-billing" aria-selected="false" aria-controls="panel-billing">Billing</button>
+  <button role="tab" id="tab-notify" aria-selected="false" aria-controls="panel-notify">Notifications</button>
+</div>
+<section role="tabpanel" id="panel-overview"><h2>Overview</h2><p>Plan: Gold</p></section>
+<section role="tabpanel" id="panel-billing" hidden><h2>Billing</h2>
+  <label for="invoice-email">Invoice email</label><input id="invoice-email" type="email" required></section>
+<section role="tabpanel" id="panel-notify" hidden><h2>Notifications</h2>
+  <label><input type="checkbox" id="news-opt"> Email me product news</label></section>
+<button type="button" id="open-card">View membership card</button>
+<dialog id="card-dialog" aria-labelledby="card-title">
+  <h2 id="card-title">Membership card</h2>
+  <label for="nickname">Card nickname</label><input id="nickname" maxlength="20" required>
+  <button type="button" id="close-card">Close</button>
+</dialog>
+<button type="button" id="signout" onclick="localStorage.removeItem('demo_session');location.href='/login.html'">Sign out</button>
+<script>
+for (const t of document.querySelectorAll('[role=tab]')) t.addEventListener('click', () => {
+  for (const o of document.querySelectorAll('[role=tab]')) {
+    o.setAttribute('aria-selected', o === t); document.getElementById(o.getAttribute('aria-controls')).hidden = o !== t;
+  }
+});
+document.getElementById('open-card').onclick = () => document.getElementById('card-dialog').showModal();
+document.getElementById('close-card').onclick = () => document.getElementById('card-dialog').close();
+</script></main>
+<footer>DemoShop is a local test fixture for the AutoTest prototype.</footer></body></html>

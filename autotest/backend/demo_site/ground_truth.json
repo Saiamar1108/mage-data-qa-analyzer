@@ -1,0 +1,11 @@
+{
+  "_comment": "Known structure of the DemoShop fixture, used by benchmark.py. Keys are explorer screen_key() values.",
+  "public_pages": ["/", "/products.html", "/contact.html", "/login.html", "/account.html", "/cart.html",
+                   "/about.html", "/app.html", "/app.html#/reports", "/app.html#/help", "/products/{id}",
+                   "/careers.html", "/forgot.html"],
+  "auth_pages": ["/members.html", "/members/orders.html"],
+  "states": ["Billing", "Notifications", "View membership card", "Order actions", "Size guide"],
+  "defect_paths": ["/careers.html", "/forgot.html"],
+  "never_clicked": ["Delete account", "Pay now", "Log out", "Sign out", "Cancel order"],
+  "never_visited": ["/logout.html"]
+}

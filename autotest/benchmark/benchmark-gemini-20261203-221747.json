@@ -1,0 +1,136 @@
+{
+  "generated_at": "2026-12-03T16:47:47+00:00",
+  "mode": "gemini",
+  "model": "gemini-3.5-flash-lite",
+  "total_seconds": 342.8,
+  "discovery": {
+    "screens": 20,
+    "pages": 15,
+    "states": 5,
+    "page_recall_pct": 100.0,
+    "auth_page_recall_pct": 100.0,
+    "state_recall_pct": 100.0,
+    "missed_pages": [],
+    "missed_states": [],
+    "unexpected_pages": [],
+    "unexpected_states": [],
+    "duplicate_fingerprints": 0,
+    "safety_violations": [],
+    "exploration_warnings": [],
+    "seconds": 274.6
+  },
+  "generation": {
+    "cases_accepted": 76,
+    "by_source": {
+      "gemini": 74,
+      "heuristic": 2
+    },
+    "proposed": {
+      "gemini": 75,
+      "heuristic": 2
+    },
+    "valid_pct": {
+      "gemini": 98.7,
+      "heuristic": 100.0
+    },
+    "rejected_by_source": {
+      "gemini": 1
+    },
+    "gemini_rejection_reasons": {
+      "credential handling": 1
+    },
+    "priority_P": 59,
+    "priority_blank": 17,
+    "categories": {
+      "navigation": 41,
+      "validation": 8,
+      "positive": 23,
+      "boundary": 4
+    },
+    "fallback_screens": [],
+    "fallback_reasons": [],
+    "gemini_usage": {
+      "calls": 24,
+      "retries": 6,
+      "failures": 0,
+      "prompt_tokens": 29085,
+      "output_tokens": 12978,
+      "total_tokens": 42063,
+      "latency_s": 243.69,
+      "errors": [],
+      "cost": {
+        "usd": null,
+        "note": "Set GEMINI_PRICE_INPUT_PER_M and GEMINI_PRICE_OUTPUT_PER_M to estimate cost."
+      }
+    },
+    "rejected_examples": [
+      "Rejected: [S04/gemini] 'Validation of verification code pattern': Step 2 (fill): sensitive field 'Verification code' must use secret_env, not a literal."
+    ],
+    "repaired_steps": 0,
+    "repaired_examples": []
+  },
+  "locators": {
+    "elements_checked": 263,
+    "unique_on_reload": 263,
+    "accuracy_pct": 100.0,
+    "used_in_cases": 72,
+    "used_unresolved": [],
+    "unresolved": []
+  },
+  "execution": {
+    "repeats": 3,
+    "per_run": [
+      {
+        "total": 76,
+        "passed": 73,
+        "failed": 2,
+        "skipped": 1,
+        "error": 0,
+        "pass_rate": 97.3,
+        "flaky": 0,
+        "stable_pass_rate": 97.3,
+        "seconds": 21.0
+      },
+      {
+        "total": 76,
+        "passed": 73,
+        "failed": 2,
+        "skipped": 1,
+        "error": 0,
+        "pass_rate": 97.3,
+        "flaky": 0,
+        "stable_pass_rate": 97.3,
+        "seconds": 21.0
+      },
+      {
+        "total": 76,
+        "passed": 73,
+        "failed": 2,
+        "skipped": 1,
+        "error": 0,
+        "pass_rate": 97.3,
+        "flaky": 0,
+        "stable_pass_rate": 97.3,
+        "seconds": 21.5
+      }
+    ],
+    "outcome_consistency_pct": 100.0,
+    "flaky_cases_any_run": [],
+    "locator_failures_any_run": [],
+    "defects_detected": [
+      "/careers.html",
+      "/forgot.html"
+    ],
+    "defects_expected": [
+      "/careers.html",
+      "/forgot.html"
+    ],
+    "false_failures": [],
+    "skipped": [
+      {
+        "case": "TC-017",
+        "message": "Credential AUTOTEST_SHORT_PASSWORD not provided (set it as an environment variable)"
+      }
+    ]
+  }
+}
