@@ -17,7 +17,8 @@ class IncompleteCaseRules:
     )
     report_absent_optional_fields: bool = False
     enabled_checks: frozenset[str] = frozenset({
-        "missing_scenario", "missing_screen", "missing_priority", "missing_test_steps",
+        # missing_priority is opt-in: a blank Priority means the case is optional.
+        "missing_scenario", "missing_screen", "missing_test_steps",
         "missing_expected_result", "vague_scenario", "insufficient_automation_information",
     })
     severity_by_issue: tuple[tuple[str, AnalysisSeverity], ...] = (

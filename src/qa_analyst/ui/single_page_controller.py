@@ -5,7 +5,12 @@ from __future__ import annotations
 from collections.abc import MutableMapping
 from typing import Any
 
-from src.qa_analyst.ui.analysis_controller import run_analysis_for_active_upload
+from src.qa_analyst.ui.analysis_controller import (
+    ORGANISATION_RESULT,
+    build_organisation_for_active_upload,
+    categorise_with_ai_for_active_upload,
+    run_analysis_for_active_upload,
+)
 from src.qa_analyst.ui.review_controller import get_review_service, sync_current_results
 from src.qa_analyst.ui.session_state import (
     IMPROVEMENT_RESULT,
@@ -42,8 +47,10 @@ def organize_active_upload(
     state[REWRITE_RESULT] = None
     state[SCENARIO_RESULT] = None
     state[SUGGESTION_ERRORS] = {}
+    state[ORGANISATION_RESULT] = None
     try:
-        run_analysis_for_active_upload(state)
+        analysis = run_analysis_for_active_upload(state)
+        build_organisation_for_active_upload(state, analysis)
         standardize_for_active_upload(state)
         improve_for_active_upload(state, use_ai=False)
     except Exception as exc:
@@ -55,6 +62,7 @@ def organize_active_upload(
             ("AI improvement suggestions", lambda current: improve_for_active_upload(current, use_ai=True)),
             ("AI rewriting", rewrite_for_active_upload),
             ("Missing-scenario suggestions", scenarios_for_active_upload),
+            ("AI scenario grouping", categorise_with_ai_for_active_upload),
         ):
             try:
                 operation(state)

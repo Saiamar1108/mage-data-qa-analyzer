@@ -33,6 +33,8 @@ _OPPOSING_TERMS: tuple[frozenset[str], ...] = tuple(frozenset(pair) for pair in 
     ("import", "export"), ("min", "max"), ("minimum", "maximum"), ("before", "after"),
     ("select", "deselect"), ("check", "uncheck"), ("save", "cancel"), ("ascending", "descending"),
     ("on", "off"), ("yes", "no"), ("empty", "filled"), ("single", "multiple"),
+    ("create", "update"), ("create", "edit"), ("create", "modify"), ("add", "edit"),
+    ("add", "update"), ("creation", "updation"), ("creation", "editing"),
 ))
 _ONE_SIDED_CONTRAST_TERMS = frozenset({
     "not", "no", "without", "invalid", "incorrect", "wrong", "negative", "never",
@@ -65,7 +67,7 @@ _SYNONYMS = {
                   ("screen", "page"), ("button", "btn"), ("display", "show", "view"))
     for word in group
 }
-_SUFFIXES = ("ations", "ation", "ions", "ion", "ing", "ies", "ed", "es", "s")
+_SUFFIXES = ("ions", "ion", "ing", "ies", "ed", "es", "s")
 
 
 def _canonical_token(token: str) -> str:

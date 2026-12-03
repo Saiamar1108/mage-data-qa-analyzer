@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 import streamlit as st
 
+from src.qa_analyst.analysis.organisation_engine import OrganisationResult
 from src.qa_analyst.analysis.results import AnalysisResult
 from src.qa_analyst.automation.configuration import (
     AutomationConfigurationError,
@@ -18,6 +19,10 @@ from src.qa_analyst.automation.provenance import configuration_fingerprint
 from src.qa_analyst.automation.readiness import assess_automation_readiness
 from src.qa_analyst.ui.analysis_controller import (
     active_source_fingerprint,
+    DUPLICATE_DECISIONS,
+    ORGANISATION_DECISIONS,
+    ORGANISATION_RESULT,
+    build_organisation_for_active_upload,
     current_analysis_from_state,
     organisation_summary,
     validated_cases_from_state,
@@ -117,35 +122,66 @@ def render_workspace_page() -> None:
 def _render_organised_results(analysis: AnalysisResult) -> None:
     standardized = st.session_state.get("qa_standardized_cases") or ()
     incomplete = analysis.incomplete_case_report
-    duplicate_groups = analysis.duplicate_report
     status_counts: dict[str, int] = {}
     for finding in analysis.coverage_report:
         label = finding.status.value
         status_counts[label] = status_counts.get(label, 0) + 1
-    summary = organisation_summary(analysis, validated_cases_from_state(st.session_state))
+    organisation = st.session_state.get(ORGANISATION_RESULT)
+    if not isinstance(organisation, OrganisationResult):
+        organisation = build_organisation_for_active_upload(st.session_state, analysis)
+    summary = organisation_summary(
+        analysis, validated_cases_from_state(st.session_state), organisation,
+        st.session_state.get(ORGANISATION_DECISIONS) or {},
+    )
     render_metrics((
-        ("Total imported test cases", summary["total"]),
-        ("Screens", summary["screens"]),
-        ("Exact duplicates", summary["exact_duplicates"]),
+        ("Total test cases", summary["total"]),
+        ("Total screens", summary["screens"]),
+        ("Scenario groups", summary["scenario_groups"]),
+        ("Mandatory test cases", summary["mandatory"]),
     ))
     render_metrics((
+        ("Exact duplicates", summary["exact_duplicates"]),
         ("Potential duplicates", summary["potential_duplicates"]),
-        ("Unique test cases", summary["unique"]),
-        ("Rows missing required fields", summary["missing_required_rows"]),
+        ("Semantic duplicates", summary["semantic_duplicates"]),
+        ("Unique scenarios", summary["unique"]),
     ))
     st.caption(
+        f"Priority 'P' = mandatory ({summary['mandatory']}); blank = optional ({summary['optional']}). "
         "Missing required fields — "
         + ", ".join(f"{label}: {count}" for label, count in summary["missing_by_field"].items())
-        + ". Only genuinely blank cells are counted; values such as Priority 'P' are recognised. "
-        "Duplicates are compared within and across screens and are never deleted or merged."
+        + f". {summary['related_pairs']} similar-but-different pairs (e.g. valid vs invalid) are listed separately. "
+        "Groups, titles, merges and duplicate decisions are suggestions: original rows are never changed, merged or deleted."
+        + (f" Gemini suggested groups for {organisation.ai_categorised} row(s); review them." if organisation.ai_categorised else "")
     )
-    tabs = st.tabs(("By screen", "Duplicates", "Incomplete", "Original & Standardized", "Coverage", "Suggestions"))
+    tabs = st.tabs((
+        "By screen & group", "Duplicates", "Title suggestions", "Screen names",
+        "Incomplete", "Original & Standardized", "Coverage", "Suggestions",
+    ))
     with tabs[0]:
-        for label, rows in summary["groups"]:
-            flagged = sum(1 for row in rows if row["Duplicate status"] != "Unique")
-            with st.expander(f"{safe_display_text(label)} — {len(rows)} test case(s), {flagged} with duplicate matches"):
-                render_table(list(rows), empty_message="No test cases for this screen.")
+        for label, groups in summary["groups"]:
+            count = sum(len(rows) for _, rows in groups)
+            flagged = sum(1 for _, rows in groups for row in rows if row["Duplicate status"] != "Unique")
+            with st.expander(
+                f"{safe_display_text(label)} — {count} test case(s), {len(groups)} group(s), {flagged} with duplicate suggestions"
+            ):
+                group_tabs = st.tabs([f"{name} ({len(rows)})" for name, rows in groups])
+                for group_tab, (_name, rows) in zip(group_tabs, groups):
+                    with group_tab:
+                        render_table(list(rows), empty_message="No test cases in this group.")
+    with tabs[1]:
+        st.caption(
+            "Titles, steps and expected results are compared. Exact = same title (and same steps/results where present); "
+            "near = slightly different wording; semantic = same objective with overlapping key terms; "
+            "related but different = similar wording with a different objective (not a duplicate). Record a decision per pair; nothing is deleted or merged."
+        )
+        _render_decision_editor(summary["duplicates"], "duplicates", "Decision", options=DUPLICATE_DECISIONS)
+    with tabs[2]:
+        st.caption("Formatting-only proposals beside the original title. Approval records your choice; the source record is not overwritten.")
+        _render_decision_editor(summary["title_suggestions"], "titles", "Approve")
     with tabs[3]:
+        st.caption("Screen names that look like the same screen. Approving a merge only changes the grouping shown above.")
+        _render_decision_editor(summary["screen_suggestions"], "screens", "Approve merge")
+    with tabs[5]:
         st.caption("Original values are retained alongside a formatting-only standardized representation.")
         render_table([{
             "Source filename": item.source_filename,
@@ -160,7 +196,7 @@ def _render_organised_results(analysis: AnalysisResult) -> None:
             "Modified fields": ", ".join(item.modified_fields),
             "Missing fields": ", ".join(item.missing_fields),
         } for item in standardized], empty_message="Standardisation has not produced any records.")
-    with tabs[2]:
+    with tabs[4]:
         render_table([{
             "Source filename": item.test_case_reference.source_filename,
             "Worksheet": item.test_case_reference.worksheet_name,
@@ -171,19 +207,7 @@ def _render_organised_results(analysis: AnalysisResult) -> None:
             "Severity": item.severity.value,
             "Reason": item.reason,
         } for item in incomplete], empty_message="No incomplete-case findings were reported.")
-    with tabs[1]:
-        render_table([{
-            "Match": item.match_category.value,
-            "First source": _reference_label(item.first_test_case_reference),
-            "First scenario": item.first_test_case_reference.original_scenario or "",
-            "Second source": _reference_label(item.second_test_case_reference),
-            "Second scenario": item.second_test_case_reference.original_scenario or "",
-            "Screens": " / ".join(name or "(none)" for name in item.screen_names),
-            "Similarity": f"{item.similarity_score:.1%}",
-            "Explanation": item.explanation,
-            "Recommendation": item.review_recommendation,
-        } for item in duplicate_groups], empty_message="No potential duplicate matches were reported.")
-    with tabs[4]:
+    with tabs[6]:
         render_metrics(tuple((key, status_counts.get(key, 0)) for key in (
             "Covered", "Possibly Covered", "Not Evident", "Not Applicable", "Needs Review",
         )))
@@ -196,8 +220,34 @@ def _render_organised_results(analysis: AnalysisResult) -> None:
             "Explanation": item.explanation,
             "Manual review": item.manual_verification_required,
         } for item in analysis.coverage_report], empty_message="No coverage findings were reported.")
-    with tabs[5]:
+    with tabs[7]:
         _render_suggestions()
+
+
+def _render_decision_editor(rows, bucket: str, column: str, *, options=None) -> None:
+    """Editable approval column; decisions live in this session only."""
+    if not rows:
+        st.info("No suggestions of this type were found.")
+        return
+    import pandas as pd
+
+    frame = pd.DataFrame(list(rows)).set_index("id")
+    signature = hashlib.sha256("\0".join(frame.index).encode("utf-8")).hexdigest()[:12]
+    config = {column: (
+        st.column_config.SelectboxColumn(column, options=list(options), required=True)
+        if options else st.column_config.CheckboxColumn(column)
+    )}
+    edited = st.data_editor(
+        frame, key=f"qa_organisation_{bucket}_{signature}", hide_index=True,
+        disabled=[name for name in frame.columns if name != column], column_config=config,
+    )
+    decisions = st.session_state.setdefault(ORGANISATION_DECISIONS, {})
+    current = dict(decisions.get(bucket, {}))
+    updated = {**current, **{str(index): value for index, value in edited[column].items()}}
+    if updated != current:
+        decisions[bucket] = updated
+        st.session_state[ORGANISATION_DECISIONS] = decisions
+        st.rerun()
 
 
 def _render_suggestions() -> None:

@@ -149,6 +149,8 @@ def clear_analysis_state(state: MutableMapping[str, Any]) -> None:
     state[SUGGESTION_ERRORS] = {}
     state[ORGANIZATION_SOURCE_FINGERPRINT] = None
     state[ORGANIZATION_ERROR] = None
+    state["qa_organisation_result"] = None
+    state["qa_organisation_decisions"] = {}
     state[WEBSITE_URL_CONTEXT] = None
     state[AUTOMATION_MAPPING_APPROVALS] = {}
     state[AUTOMATION_ASSESSMENT_SIGNATURE] = None

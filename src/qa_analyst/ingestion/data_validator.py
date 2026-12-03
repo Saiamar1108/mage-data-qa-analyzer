@@ -175,7 +175,9 @@ def validate_workbook(
                 if field_name not in detection.mapping:
                     row_issues.append(f"{label} column was not detected.")
                     incomplete = True
-                elif normalized.get(field_name) is None:
+                elif normalized.get(field_name) is None and field_name != "priority":
+                    # Blank Priority means "optional" (P means mandatory); it is
+                    # a valid value, not a missing one.
                     row_issues.append(f"{label} is missing.")
                     incomplete = True
 

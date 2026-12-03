@@ -11,6 +11,7 @@ from src.qa_analyst.analysis.rules import DuplicateRules
 from src.qa_analyst.analysis.test_case_analyzer import analyze_test_cases
 from src.qa_analyst.ingestion.data_validator import validate_workbook
 from src.qa_analyst.ingestion.excel_reader import read_source_file
+from src.qa_analyst.analysis.organisation_engine import priority_class
 from src.qa_analyst.ui.analysis_controller import WORKSPACE_ANALYSIS_CONFIG, organisation_summary
 
 
@@ -44,19 +45,20 @@ def test_priority_p_is_recognised_and_never_missing(value):
     assert case.original_data["Priority"] == value
 
 
-def test_blank_priority_is_reported_only_for_genuinely_blank_rows_and_not_filled():
+def test_blank_priority_means_optional_and_is_never_a_missing_priority_error():
     _, cases = _cases([
         ("Login with valid details", "user", "P"),
         ("Create a user account", "user", None),
         ("Delete a user account", "user", "   "),
     ])
     assert [case.priority for case in cases] == ["P", None, None]
-    assert ["Priority is missing." in case.validation_issues for case in cases] == [False, True, True]
+    assert not any("priority" in issue.casefold() for case in cases for issue in case.validation_issues)
+    assert [case.validation_status.value for case in cases] == ["Valid", "Valid", "Valid"]
     analysis = analyze_test_cases(cases, WORKSPACE_ANALYSIS_CONFIG)
-    flagged = {item.test_case_reference.original_row_number for item in analysis.incomplete_case_report
-               if item.issue_code == "missing_priority"}
-    assert flagged == {3, 4}
+    assert not any(item.issue_code == "missing_priority" for item in analysis.incomplete_case_report)
+    assert [priority_class(case.priority) for case in cases] == ["Mandatory", "Optional", "Optional"]
     assert cases[1].original_data["Priority"] is None
+    assert cases[2].original_data["Priority"] is None  # importer stores whitespace-only cells as empty
 
 
 def test_merged_screen_cells_apply_to_covered_rows_but_spacer_rows_stay_empty():
@@ -135,10 +137,11 @@ def test_organisation_summary_groups_by_screen_and_counts_results():
     assert summary["total"] == 4
     assert summary["screens"] == 2 and summary["has_blank_screen"]
     assert (summary["exact_duplicates"], summary["potential_duplicates"], summary["unique"]) == (1, 0, 2)
-    assert summary["missing_by_field"] == {"Test Scenarios": 0, "Screen Name": 1, "Priority": 1}
-    assert summary["missing_required_rows"] == 2
+    assert (summary["mandatory"], summary["optional"]) == (3, 1)
+    assert summary["missing_by_field"] == {"Test Scenarios": 0, "Screen Name": 1}
+    assert summary["missing_required_rows"] == 1
     labels = [label for label, _ in summary["groups"]]
     assert labels == ["Repository", "user", "(No screen name)"]
-    user_rows = dict(summary["groups"])["user"]
+    user_rows = [row for _, rows in dict(summary["groups"])["user"] for row in rows]
     assert [(row["Excel row"], row["Duplicate status"]) for row in user_rows] == [(2, "Exact duplicate"), (3, "Exact duplicate")]
     assert cases[1].original_data["Screen Name"] == "User"

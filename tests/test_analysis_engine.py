@@ -161,7 +161,8 @@ def test_incomplete_detector_flags_missing_and_vague_details_with_traceability()
     for finding in findings:
         by_row.setdefault(finding.test_case_reference.original_row_number, []).append(finding)
     first = by_row[5]
-    assert {finding.issue_code for finding in first} >= {"missing_scenario", "missing_screen", "missing_priority"}
+    assert {finding.issue_code for finding in first} >= {"missing_scenario", "missing_screen"}
+    assert "missing_priority" not in {finding.issue_code for finding in first}
     assert next(f.severity for f in first if f.issue_code == "missing_scenario") is AnalysisSeverity.CRITICAL
     assert "source record" in next(f.reason for f in first if f.issue_code == "missing_screen")
     assert any(f.issue_code == "vague_scenario" for f in by_row[6])
