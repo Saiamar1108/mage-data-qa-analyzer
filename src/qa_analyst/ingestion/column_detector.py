@@ -6,7 +6,10 @@ from typing import Mapping, Sequence
 
 
 ALIASES: dict[str, tuple[str, ...]] = {
-    "test_case_id": ("test case id", "test case number", "test id", "case id", "scenario id", "id"),
+    "test_case_id": (
+        "test case id", "test case number", "test case no", "test id", "case id", "scenario id", "id",
+        "tc id", "tc no", "tc number",
+    ),
     "test_scenario": (
         "test scenarios", "test scenario", "test scenario(s)", "scenario", "test case", "test case name",
         "scenario name", "scenario description", "test description", "test case description",

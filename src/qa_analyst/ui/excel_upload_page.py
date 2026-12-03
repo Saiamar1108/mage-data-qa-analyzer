@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from io import BytesIO
 
 import streamlit as st
 
+from src.qa_analyst.ingestion.column_detector import CANONICAL_LABELS
 from src.qa_analyst.ingestion.data_validator import DataValidationResult
 from src.qa_analyst.ui.components.metrics import render_metrics
 from src.qa_analyst.ui.components.status_indicator import render_status
@@ -109,12 +111,51 @@ def _render_outcome(active_upload: dict, outcome: UploadValidationOutcome) -> No
     with st.expander(f"Validation issues ({len(issues)})", expanded=bool(issues)):
         render_table(issues, empty_message="No validation issues were reported.")
 
+    _render_mapping_resolution(active_upload, outcome)
+
     with st.expander("Imported test case preview", expanded=True):
         st.caption("Showing up to 100 imported rows. Source filename, worksheet, Excel row and original row values are retained.")
         render_table(
             _preview_rows(result),
             empty_message="The file was readable, but no test case rows were imported.",
         )
+
+
+def _render_mapping_resolution(active_upload: dict, outcome: UploadValidationOutcome) -> None:
+    """Let the operator choose one source column for each ambiguous field."""
+    result = outcome.validation
+    ambiguous = [
+        (sheet, canonical, candidates)
+        for sheet, detection in result.column_detections.items()
+        for canonical, candidates in detection.suggestions.items()
+    ]
+    if not ambiguous:
+        return
+    st.markdown("**Resolve ambiguous columns**")
+    st.caption("Several source columns match the same standard field. Choose the column to use; nothing is guessed.")
+    with st.form("column_mapping_form"):
+        choices: dict[tuple[str, str], str] = {}
+        for sheet, canonical, candidates in ambiguous:
+            choices[(sheet, canonical)] = st.selectbox(
+                f"{safe_display_text(sheet)} – {CANONICAL_LABELS[canonical]}",
+                options=list(candidates),
+                key=f"column_mapping::{sheet}::{canonical}",
+            )
+        apply = st.form_submit_button("Apply column mapping")
+    if not apply:
+        return
+    mappings = {sheet: dict(fields) for sheet, fields in outcome.manual_mappings.items()}
+    for (sheet, canonical), column in choices.items():
+        mappings.setdefault(sheet, {})[canonical] = column
+    content = active_upload["content"]
+    revalidated = validate_uploaded_file(BytesIO(content), active_upload["filename"], mappings)
+    store_active_upload(
+        st.session_state,
+        filename=active_upload["filename"],
+        content=content,
+        validation=revalidated,
+    )
+    st.rerun()
 
 
 def _validation_issue_rows(result: DataValidationResult) -> list[dict[str, object]]:

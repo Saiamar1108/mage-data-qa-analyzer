@@ -17,12 +17,16 @@ MAX_CODEGEN_SOURCE_CHARACTERS = 200_000
 _SENSITIVE_FIELD = re.compile(r"(?i)(password|passwd|token|secret|api[_-]?key|credential)")
 _ALLOWED_LOCATORS = frozenset({
     "get_by_role", "get_by_label", "get_by_placeholder", "get_by_text",
-    "get_by_test_id", "locator",
+    "get_by_test_id", "get_by_title", "get_by_alt_text", "locator", "frame_locator",
 })
+# Locator refinements Codegen emits to disambiguate matches.
+_LOCATOR_PROPERTIES = frozenset({"first", "last", "content_frame"})
+_FILTER_KEYWORDS = frozenset({"has_text", "has_not_text"})
 _ALLOWED_ACTIONS = frozenset({
-    "click", "fill", "check", "uncheck", "select_option", "press", "hover",
+    "click", "dblclick", "fill", "check", "uncheck", "select_option", "press", "hover",
     "focus", "to_be_visible", "to_have_text", "to_contain_text",
-    "to_have_value", "to_have_url", "to_have_title", "close",
+    "to_have_value", "to_have_url", "to_have_title", "to_be_checked",
+    "to_match_aria_snapshot", "close",
 })
 _ALLOWED_NODES = (
     ast.Module, ast.Import, ast.ImportFrom, ast.alias, ast.FunctionDef,
@@ -181,11 +185,30 @@ def _literal_arguments(node: ast.Call) -> bool:
 def _locator_expr(node: ast.AST) -> bool:
     if isinstance(node, ast.Name):
         return node.id == "page"
-    return (
-        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        and node.func.attr in _ALLOWED_LOCATORS and _locator_expr(node.func.value)
-        and _literal_arguments(node) and bool(node.args)
-    )
+    if isinstance(node, ast.Attribute):
+        return node.attr in _LOCATOR_PROPERTIES and _locator_expr(node.value) and not _is_page(node.value)
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and _locator_expr(node.func.value)):
+        return False
+    method = node.func.attr
+    if method in _ALLOWED_LOCATORS:
+        return _literal_arguments(node) and bool(node.args)
+    if _is_page(node.func.value):
+        return False
+    if method == "nth":
+        return (len(node.args) == 1 and isinstance(node.args[0], ast.Constant)
+                and type(node.args[0].value) is int and not node.keywords)
+    if method == "filter":
+        return not node.args and bool(node.keywords) and all(
+            item.arg in _FILTER_KEYWORDS and (
+                (isinstance(item.value, ast.Constant) and isinstance(item.value.value, str))
+                or _is_re_compile_call(item.value)
+            ) for item in node.keywords
+        )
+    return False
+
+
+def _is_page(node: ast.AST) -> bool:
+    return isinstance(node, ast.Name) and node.id == "page"
 
 
 def _valid_call(node: ast.Call) -> tuple[bool, bool]:
@@ -214,14 +237,15 @@ def _valid_call(node: ast.Call) -> tuple[bool, bool]:
         return not node.args and not node.keywords, False
     if method == "goto" and isinstance(receiver, ast.Name) and receiver.id == "page":
         return len(node.args) == 1 and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str) and not node.keywords, False
-    if method in _ALLOWED_LOCATORS and isinstance(receiver, ast.Name) and receiver.id == "page":
-        return _literal_arguments(node) and bool(node.args), False
-    if method in {"to_be_visible", "to_have_text", "to_contain_text", "to_have_value", "to_have_url", "to_have_title"} \
+    if _locator_expr(node):
+        return True, False
+    if method in {"to_be_visible", "to_be_checked", "to_have_text", "to_contain_text", "to_have_value",
+                  "to_have_url", "to_have_title", "to_match_aria_snapshot"} \
             and isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Name) \
             and receiver.func.id == "expect" and len(receiver.args) == 1 \
             and _locator_expr(receiver.args[0]) and not receiver.keywords:
         valid_argument = (
-            not node.args and not node.keywords if method == "to_be_visible"
+            not node.args and not node.keywords if method in {"to_be_visible", "to_be_checked"}
             else len(node.args) == 1 and (
                 (isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str))
                 or _is_re_compile_call(node.args[0])
@@ -231,7 +255,12 @@ def _valid_call(node: ast.Call) -> tuple[bool, bool]:
     if method in _ALLOWED_ACTIONS and _locator_expr(receiver):
         if method in {"to_be_visible", "close"}:
             return not node.args and not node.keywords, method != "close"
-        if method in {"click", "check", "uncheck", "hover", "focus"}:
+        if method in {"click", "dblclick"}:
+            return not node.args and all(
+                item.arg == "button" and isinstance(item.value, ast.Constant)
+                and item.value.value in {"left", "right", "middle"} for item in node.keywords
+            ), True
+        if method in {"check", "uncheck", "hover", "focus"}:
             return not node.args and not node.keywords, True
         if method in {"fill", "select_option", "press", "to_have_text", "to_contain_text", "to_have_value", "to_have_url", "to_have_title"}:
             return len(node.args) == 1 and _literal_arguments(node) and not node.keywords, True
@@ -259,9 +288,13 @@ def _is_sensitive_field_fill(node: ast.Call) -> bool:
     if not isinstance(node.func, ast.Attribute) or node.func.attr != "fill":
         return False
     expression = node.func.value
+    while isinstance(expression, ast.Attribute):
+        expression = expression.value
     while isinstance(expression, ast.Call):
         for item in (*expression.args, *(keyword.value for keyword in expression.keywords)):
             if isinstance(item, ast.Constant) and isinstance(item.value, str) and _SENSITIVE_FIELD.search(item.value):
                 return True
-        expression = expression.func.value if isinstance(expression.func, ast.Attribute) else expression
+        expression = expression.func.value if isinstance(expression.func, ast.Attribute) else None
+        while isinstance(expression, ast.Attribute):
+            expression = expression.value
     return False

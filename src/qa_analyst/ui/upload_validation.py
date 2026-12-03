@@ -1,8 +1,8 @@
 """Thin upload adapter over the existing Excel reader and validator."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Mapping
 
 from src.qa_analyst.ingestion.data_validator import (
     DataValidationResult,
@@ -28,14 +28,23 @@ class UploadValidationOutcome:
     warnings: tuple[str, ...] = ()
     error_code: str | None = None
     error_message: str | None = None
+    manual_mappings: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @property
     def is_readable(self) -> bool:
         return self.validation is not None and self.preview is not None
 
 
-def validate_uploaded_file(source: BinaryIO, filename: str) -> UploadValidationOutcome:
-    """Validate a binary upload with the original filename and no disk writes."""
+def validate_uploaded_file(
+    source: BinaryIO,
+    filename: str,
+    manual_mappings: Mapping[str, Mapping[str, str]] | None = None,
+) -> UploadValidationOutcome:
+    """Validate a binary upload with the original filename and no disk writes.
+
+    ``manual_mappings`` resolves ambiguous columns per worksheet as
+    ``{worksheet: {canonical_field: source_column}}``.
+    """
     file_size = _stream_size(source)
     extension = Path(filename).suffix.casefold()
     if extension not in SUPPORTED_UPLOAD_EXTENSIONS:
@@ -55,7 +64,7 @@ def validate_uploaded_file(source: BinaryIO, filename: str) -> UploadValidationO
 
     try:
         workbook = read_source_file(source, filename=filename)
-        validation = validate_workbook(workbook)
+        validation = validate_workbook(workbook, manual_mappings)
         preview = build_preview(validation)
     except ExcelReadError as exc:
         # Do not echo parser exception details; some parsers include source data.
@@ -78,6 +87,7 @@ def validate_uploaded_file(source: BinaryIO, filename: str) -> UploadValidationO
     return UploadValidationOutcome(
         filename=filename,
         file_size_bytes=file_size,
+        manual_mappings={sheet: dict(fields) for sheet, fields in (manual_mappings or {}).items()},
         worksheet_names=tuple(sheet.name for sheet in workbook.worksheets),
         validation=validation,
         preview=preview,

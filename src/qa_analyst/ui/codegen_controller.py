@@ -204,8 +204,9 @@ def refresh_codegen_recording(state: MutableMapping[str, Any]) -> CodegenDraft |
     runtime = _RUNNING.get(draft.recording_id)
     if runtime is None:
         return draft
-    code = _read_output(runtime.output_path)
+    # Poll before reading so a recording finalised at exit is never missed.
     process_running = runtime.process.poll() is None
+    code = _read_output(runtime.output_path)
     if process_running and not code:
         return draft
     if code:

@@ -294,3 +294,58 @@ def test_revoked_approval_invalidates_codegen_recording(monkeypatch, tmp_path):
 
     assert not codegen_approval_is_current(draft, review_queue)
     discard_codegen_recording(state)
+
+
+_CODEGEN_TEMPLATE = '''import re
+from playwright.sync_api import Playwright, sync_playwright, expect
+
+
+def run(playwright: Playwright) -> None:
+    browser = playwright.chromium.launch(headless=False)
+    context = browser.new_context()
+    page = context.new_page()
+    page.goto("http://localhost:8000/login")
+    {line}
+
+    # ---------------------
+    context.close()
+    browser.close()
+
+
+with sync_playwright() as playwright:
+    run(playwright)
+'''
+
+
+@pytest.mark.parametrize("line", [
+    'page.get_by_role("row").first.click()',
+    'page.get_by_role("row").nth(1).click()',
+    'page.get_by_role("cell").filter(has_text="x").click()',
+    'page.locator("div").filter(has_text=re.compile(r"^Hi$")).click()',
+    'page.locator("iframe").content_frame.get_by_role("button").click()',
+    'page.get_by_role("dialog").get_by_text("OK").click()',
+    'page.get_by_title("Help").click()',
+    'page.get_by_alt_text("Logo").dblclick()',
+    'page.get_by_role("link").click(button="right")',
+    'expect(page.get_by_role("checkbox")).to_be_checked()',
+])
+def test_common_codegen_locator_chains_are_accepted(line):
+    from src.qa_analyst.automation.codegen_validation import validate_codegen_draft
+    result = validate_codegen_draft(_CODEGEN_TEMPLATE.format(line=line), "http://localhost:8000/")
+    assert result.is_valid, result.issues
+
+
+@pytest.mark.parametrize("line", [
+    'page.first.click()',
+    'page.nth(0).click()',
+    'page.get_by_role("row").nth("1").click()',
+    'page.get_by_role("row").filter(has=page.locator("x")).click()',
+    'page.get_by_role("row").evaluate("document.cookie")',
+    'page.get_by_role("row").click(button=__import__("os"))',
+    'page.get_by_role("row").first.fill("x").click()',
+    'page.get_by_label("Password").first.fill("secret")',
+])
+def test_unsafe_or_unknown_codegen_chains_are_rejected(line):
+    from src.qa_analyst.automation.codegen_validation import validate_codegen_draft
+    result = validate_codegen_draft(_CODEGEN_TEMPLATE.format(line=line), "http://localhost:8000/")
+    assert not result.is_valid

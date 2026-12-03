@@ -26,10 +26,16 @@ def source_field_value(case: ImportedTestCase, canonical_field: str) -> Any:
     """Read the original cell for a canonical field when its source header exists."""
     if not case.original_data:
         return getattr(case, canonical_field, None)
+    imported = getattr(case, canonical_field, None)
     source_column = source_columns(case).get(canonical_field)
     if source_column is None:
-        return getattr(case, canonical_field, None)
-    return case.original_data.get(source_column)
+        return imported
+    original = case.original_data.get(source_column)
+    # Header auto-detection ignores manual column choices; only trust the
+    # re-detected column when it agrees with the value actually imported.
+    if imported is not None and (original is None or str(original).strip() != str(imported).strip()):
+        return imported
+    return original
 
 
 def original_field_text(case: ImportedTestCase, canonical_field: str) -> str | None:
