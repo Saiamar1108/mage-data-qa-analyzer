@@ -19,6 +19,7 @@ from src.qa_analyst.automation.readiness import assess_automation_readiness
 from src.qa_analyst.ui.analysis_controller import (
     active_source_fingerprint,
     current_analysis_from_state,
+    organisation_summary,
     validated_cases_from_state,
 )
 from src.qa_analyst.ui.automation_studio_controller import assess_for_state
@@ -121,14 +122,30 @@ def _render_organised_results(analysis: AnalysisResult) -> None:
     for finding in analysis.coverage_report:
         label = finding.status.value
         status_counts[label] = status_counts.get(label, 0) + 1
+    summary = organisation_summary(analysis, validated_cases_from_state(st.session_state))
     render_metrics((
-        ("Test cases", analysis.total_test_cases),
-        ("Incomplete", len(incomplete)),
-        ("Duplicate matches", len(duplicate_groups)),
-        ("Modules / screens", f"{len(analysis.module_statistics)} / {len(analysis.screen_analyses)}"),
+        ("Total imported test cases", summary["total"]),
+        ("Screens", summary["screens"]),
+        ("Exact duplicates", summary["exact_duplicates"]),
     ))
-    tabs = st.tabs(("Original & Standardized", "Incomplete", "Duplicates", "Coverage", "Suggestions"))
+    render_metrics((
+        ("Potential duplicates", summary["potential_duplicates"]),
+        ("Unique test cases", summary["unique"]),
+        ("Rows missing required fields", summary["missing_required_rows"]),
+    ))
+    st.caption(
+        "Missing required fields — "
+        + ", ".join(f"{label}: {count}" for label, count in summary["missing_by_field"].items())
+        + ". Only genuinely blank cells are counted; values such as Priority 'P' are recognised. "
+        "Duplicates are compared within and across screens and are never deleted or merged."
+    )
+    tabs = st.tabs(("By screen", "Duplicates", "Incomplete", "Original & Standardized", "Coverage", "Suggestions"))
     with tabs[0]:
+        for label, rows in summary["groups"]:
+            flagged = sum(1 for row in rows if row["Duplicate status"] != "Unique")
+            with st.expander(f"{safe_display_text(label)} — {len(rows)} test case(s), {flagged} with duplicate matches"):
+                render_table(list(rows), empty_message="No test cases for this screen.")
+    with tabs[3]:
         st.caption("Original values are retained alongside a formatting-only standardized representation.")
         render_table([{
             "Source filename": item.source_filename,
@@ -143,7 +160,7 @@ def _render_organised_results(analysis: AnalysisResult) -> None:
             "Modified fields": ", ".join(item.modified_fields),
             "Missing fields": ", ".join(item.missing_fields),
         } for item in standardized], empty_message="Standardisation has not produced any records.")
-    with tabs[1]:
+    with tabs[2]:
         render_table([{
             "Source filename": item.test_case_reference.source_filename,
             "Worksheet": item.test_case_reference.worksheet_name,
@@ -154,16 +171,19 @@ def _render_organised_results(analysis: AnalysisResult) -> None:
             "Severity": item.severity.value,
             "Reason": item.reason,
         } for item in incomplete], empty_message="No incomplete-case findings were reported.")
-    with tabs[2]:
+    with tabs[1]:
         render_table([{
-            "First source": _reference_label(item.first_test_case_reference),
-            "Second source": _reference_label(item.second_test_case_reference),
-            "Similarity": f"{item.similarity_score:.1%}",
             "Match": item.match_category.value,
+            "First source": _reference_label(item.first_test_case_reference),
+            "First scenario": item.first_test_case_reference.original_scenario or "",
+            "Second source": _reference_label(item.second_test_case_reference),
+            "Second scenario": item.second_test_case_reference.original_scenario or "",
+            "Screens": " / ".join(name or "(none)" for name in item.screen_names),
+            "Similarity": f"{item.similarity_score:.1%}",
             "Explanation": item.explanation,
             "Recommendation": item.review_recommendation,
         } for item in duplicate_groups], empty_message="No potential duplicate matches were reported.")
-    with tabs[3]:
+    with tabs[4]:
         render_metrics(tuple((key, status_counts.get(key, 0)) for key in (
             "Covered", "Possibly Covered", "Not Evident", "Not Applicable", "Needs Review",
         )))
@@ -176,7 +196,7 @@ def _render_organised_results(analysis: AnalysisResult) -> None:
             "Explanation": item.explanation,
             "Manual review": item.manual_verification_required,
         } for item in analysis.coverage_report], empty_message="No coverage findings were reported.")
-    with tabs[4]:
+    with tabs[5]:
         _render_suggestions()
 
 

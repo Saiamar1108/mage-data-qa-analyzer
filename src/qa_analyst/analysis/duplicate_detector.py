@@ -22,6 +22,86 @@ from src.qa_analyst.analysis.text_utils import (
 from src.qa_analyst.models.imported_case import ImportedTestCase
 
 
+# Terms whose presence on only one side, or opposing pairs, mean the scenarios
+# test different behaviour (e.g. valid vs invalid input) rather than duplicates.
+_OPPOSING_TERMS: tuple[frozenset[str], ...] = tuple(frozenset(pair) for pair in (
+    ("valid", "invalid"), ("with", "without"), ("enable", "disable"), ("enabled", "disabled"),
+    ("positive", "negative"), ("success", "failure"), ("successful", "unsuccessful"),
+    ("correct", "incorrect"), ("add", "delete"), ("add", "remove"), ("create", "delete"),
+    ("show", "hide"), ("lock", "unlock"), ("active", "inactive"), ("allow", "deny"),
+    ("mandatory", "optional"), ("login", "logout"), ("upload", "download"),
+    ("import", "export"), ("min", "max"), ("minimum", "maximum"), ("before", "after"),
+    ("select", "deselect"), ("check", "uncheck"), ("save", "cancel"), ("ascending", "descending"),
+    ("on", "off"), ("yes", "no"), ("empty", "filled"), ("single", "multiple"),
+))
+_ONE_SIDED_CONTRAST_TERMS = frozenset({
+    "not", "no", "without", "invalid", "incorrect", "wrong", "negative", "never",
+    "non", "cannot", "unable", "fail", "fails", "failed", "failure", "unsuccessful",
+    "disabled", "inactive", "empty", "blank", "duplicate", "existing", "expired",
+})
+
+
+def _contrasting_terms(first: str, second: str) -> tuple[str, ...]:
+    """Return terms that indicate the two descriptions test different behaviour."""
+    left = set(re.findall(r"[^\W_]+", first, flags=re.UNICODE))
+    right = set(re.findall(r"[^\W_]+", second, flags=re.UNICODE))
+    only_left, only_right = left - right, right - left
+    found: set[str] = set()
+    for pair in _OPPOSING_TERMS:
+        a, b = tuple(pair)
+        if (a in only_left and b in only_right) or (b in only_left and a in only_right):
+            found.update(pair)
+    found.update((only_left ^ only_right) & _ONE_SIDED_CONTRAST_TERMS)
+    left_numbers = {token for token in left if token.isdigit()}
+    right_numbers = {token for token in right if token.isdigit()}
+    if left_numbers and right_numbers and left_numbers != right_numbers:
+        found.update(left_numbers ^ right_numbers)
+    return tuple(sorted(found))
+
+
+_SYNONYMS = {
+    word: group[0]
+    for group in (("create", "add", "new"), ("edit", "update", "modify"), ("remove", "delete"),
+                  ("screen", "page"), ("button", "btn"), ("display", "show", "view"))
+    for word in group
+}
+_SUFFIXES = ("ations", "ation", "ions", "ion", "ing", "ies", "ed", "es", "s")
+
+
+def _canonical_token(token: str) -> str:
+    """Fold simple inflections and a few UI synonyms; values stay distinct."""
+    token = _SYNONYMS.get(token, token)
+    for suffix in _SUFFIXES:
+        if len(token) - len(suffix) >= 3 and token.endswith(suffix):
+            token = token[: -len(suffix)]
+            break
+    if token.endswith("e") and len(token) > 3:
+        token = token[:-1]
+    return _SYNONYMS.get(token, token)
+
+
+def _substituted_terms(first: tuple[str, ...], second: tuple[str, ...]) -> tuple[str, ...]:
+    """Terms replaced on both sides (e.g. Manual vs File): a different variant.
+
+    Near-duplicates may add or reorder wording, or use an inflection or simple
+    synonym; replacing a content term with a different one is a distinct case.
+    """
+    left = {_canonical_token(token) for token in first}
+    right = {_canonical_token(token) for token in second}
+    if left - right and right - left:
+        return tuple(sorted((set(first) ^ set(second))))
+    return ()
+
+
+def _screen_scope(first: ImportedTestCase, second: ImportedTestCase) -> str:
+    left, right = normalize_group_label(first.screen_name), normalize_group_label(second.screen_name)
+    if left and left == right:
+        return "on the same screen"
+    if not left or not right:
+        return "where at least one row has no screen name"
+    return "across different screens"
+
+
 def _content_tokens(text: str, rules: DuplicateRules) -> tuple[str, ...]:
     return tuple(token for token in re.findall(r"[^\W_]+", text, flags=re.UNICODE) if token not in rules.stop_words)
 
@@ -142,7 +222,8 @@ def detect_potential_duplicates(
                 exact_member_indexes.add(item[0])
                 findings.append(_make_finding(
                     leader[1], item[1], 1.0, DuplicateMatchCategory.EXACT_DUPLICATE,
-                    "Scenario text matches after case, whitespace, and punctuation normalization.",
+                    "Scenario text is identical after ignoring case, spacing and punctuation "
+                    f"({_screen_scope(leader[1], item[1])}).",
                 ))
 
         items = [item for item in partition_items if item[0] not in exact_member_indexes]
@@ -165,16 +246,31 @@ def detect_potential_duplicates(
             shared_content = set(first[3]) & set(second[3])
             if len(shared_content) < configured.minimum_shared_content_tokens:
                 continue
-            score = _similarity(first[3], second[3])
+            contrast = _contrasting_terms(first[2], second[2])
+            if contrast or _substituted_terms(first[3], second[3]):
+                # Wording differs on a behaviour-changing or substituted term;
+                # these are separate scenarios, not duplicates.
+                continue
+            score = _similarity(
+                tuple(_canonical_token(token) for token in first[3]),
+                tuple(_canonical_token(token) for token in second[3]),
+            )
             if score >= configured.very_similar_threshold:
                 category = DuplicateMatchCategory.VERY_SIMILAR
             elif score >= configured.potential_overlap_threshold:
                 category = DuplicateMatchCategory.POTENTIAL_OVERLAP
             else:
                 continue
+            differing = sorted(set(first[3]) ^ set(second[3]))
+            difference_text = (
+                f" Wording differs only in: {', '.join(differing[:6])}." if differing
+                else " Wording differs only in stop words or word order."
+            )
             findings.append(_make_finding(
                 first[1], second[1], score, category,
-                f"Descriptions share {len(shared_content)} substantive terms and have a combined sequence/token similarity of {score:.0%}; review the case details to confirm overlap.",
+                f"Near-duplicate wording {_screen_scope(first[1], second[1])}: {score:.0%} similar, "
+                f"sharing terms {', '.join(sorted(shared_content)[:6])}.{difference_text} "
+                "Review the case details to confirm overlap.",
             ))
 
     findings.sort(key=lambda finding: (

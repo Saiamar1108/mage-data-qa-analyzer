@@ -219,8 +219,13 @@ def test_exact_case_punctuation_and_whitespace_matches_are_exact_duplicates():
 def test_similar_scenarios_are_potential_overlap_and_threshold_is_configurable():
     cases = [
         make_case(2, "Create a new user with a valid email address"),
+        make_case(3, "Create new user using valid email address details"),
+    ]
+    contrast = [
+        make_case(2, "Create a new user with a valid email address"),
         make_case(3, "Create a new user with an invalid email address"),
     ]
+    assert detect_potential_duplicates(contrast).findings == ()
     result = detect_potential_duplicates(cases)
     assert len(result.findings) == 1
     assert result.findings[0].match_category in {
