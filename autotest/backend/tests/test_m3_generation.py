@@ -26,7 +26,8 @@ def _screens():
 
 
 def _case(*steps):
-    return TestCaseDraft(title="t", category="positive", steps=list(steps), expected_result="r")
+    return TestCaseDraft(title="Fixture case under test", category="positive", steps=list(steps),
+                         expected_result="The checked element shows the 'fixture' state.")
 
 
 def test_validator_rejects_unsafe_or_ungrounded_steps():
@@ -61,7 +62,8 @@ def test_validator_accepts_grounded_steps():
                TestStep(action="expect_url", screen_id="S02"))
     assert validate_case(ok, screens) == []
     empty_password = _case(TestStep(action="goto", screen_id="S01"),
-                           TestStep(action="fill", element_id="S01-E03", value=""))
+                           TestStep(action="fill", element_id="S01-E03", value=""),
+                           TestStep(action="expect_valid", element_id="S01-E03"))
     assert validate_case(empty_password, screens) == []
 
 
@@ -90,7 +92,8 @@ class _FakeModels:
 
 def test_gemini_plan_is_validated_and_bad_steps_rejected():
     payload = {"screen_name": "Contact form", "purpose": "Send a message.", "test_cases": [
-        {"title": "Empty email invalid", "category": "validation", "priority": "P", "expected_result": "invalid",
+        {"title": "Empty email invalid", "category": "validation", "priority": "P",
+         "expected_result": "Leaving 'Email' empty marks the field invalid.",
          "steps": [{"action": "goto", "screen_id": "S01"}, {"action": "fill", "element_id": "S01-E01", "value": ""},
                    {"action": "expect_invalid", "element_id": "S01-E01"}]},
         {"title": "Hallucinated", "category": "positive", "priority": "", "expected_result": "x",
@@ -140,7 +143,8 @@ def test_validator_rejects_unsupported_assumptions():
 
 def test_duplicate_titles_rejected():
     from app.steps import accept_drafts
-    a = TestCaseDraft(title="Email required", category="validation", priority="P", expected_result="x",
+    a = TestCaseDraft(title="Email required", category="validation", priority="P",
+                      expected_result="Leaving 'Email' empty marks it invalid.",
                       steps=[TestStep(action="goto", screen_id="S01"), TestStep(action="fill", element_id="S01-E01", value=""),
                              TestStep(action="expect_invalid", element_id="S01-E01")])
     b = a.model_copy(update={"title": "EMAIL  required", "priority": ""})
@@ -164,7 +168,8 @@ class _FlakyModels:
 
 def test_gemini_retries_transient_errors_and_counts_tokens(monkeypatch):
     payload = {"screen_name": "Contact", "purpose": "p", "test_cases": [
-        {"title": "Email required", "category": "validation", "priority": "P", "expected_result": "invalid",
+        {"title": "Email required", "category": "validation", "priority": "P",
+         "expected_result": "Leaving 'Email' empty marks it invalid.",
          "steps": [{"action": "goto", "screen_id": "S01"}, {"action": "fill", "element_id": "S01-E01", "value": ""},
                    {"action": "expect_invalid", "element_id": "S01-E01"}]}]}
     sleeps = []
@@ -197,7 +202,8 @@ def test_screen_id_click_repaired_only_when_unambiguous():
     screens = _screens()
 
     def nav(target):
-        return TestCaseDraft(title=f"Go to {target}", category="navigation", expected_result="x",
+        return TestCaseDraft(title=f"Go to {target}", category="navigation",
+                             expected_result=f"The browser is on '{target}'.",
                              steps=[TestStep(action="goto", screen_id="S01"),
                                     TestStep(action="click", element_id=target),
                                     TestStep(action="expect_url", screen_id=target)])

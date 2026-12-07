@@ -13,8 +13,10 @@ def test_explore_demo_site(demo_url, tmp_path):
     screens = explore(target.url, target.origin, tmp_path, max_screens=15)
     by_path = {s.path: s for s in screens}
 
-    # product detail pages collapse into one screen; logout and external links are not visited
-    assert sum(p.startswith("/products/") for p in by_path) == 1
+    # product pages collapse by URL pattern and template: one per distinct structure (in stock / sold out)
+    products = [p for p in by_path if p.startswith("/products/")]
+    assert len(products) == 2 and "/products/green-pen.html" in products
+    # logout and external links are not visited
     assert "/logout.html" not in by_path
     assert all(s.url.startswith(target.origin) for s in screens)
     assert 9 <= len(screens) <= 15

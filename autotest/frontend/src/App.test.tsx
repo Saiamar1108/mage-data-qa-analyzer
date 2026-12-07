@@ -1,0 +1,83 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import App from './App'
+import { ResultCard } from './pages/run/Execution'
+import type { Result } from './api'
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); window.location.hash = '' })
+
+function mockFetch(routes: Record<string, unknown>, calls: { url: string; body?: unknown }[] = []) {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+    const method = init?.method ?? 'GET'
+    const key = [`${method} ${url}`, url].find((k) => k in routes)
+    if (!key) return new Response('not found', { status: 404 })
+    const value = routes[key]
+    if (value instanceof Response) return value
+    return new Response(JSON.stringify(value), { status: 200 })
+  }))
+}
+
+const health = { gemini_configured: false, gemini_model: 'x', max_screens: 15 }
+const backend = { '/api/config': health, '/api/runs': [], '/api/sessions': [] }
+
+describe('ResultCard', () => {
+  it('labels blocked results as not verified', () => {
+    const r: Result = {
+      test_case_id: 'TC-007', outcome: 'blocked', duration_s: 0, message: 'Not run: needs approved write mode',
+      console: [], page_errors: [], attempts: 0, flaky: false, history: [], failure_kind: 'blocked',
+      log_events: [{ category: 'blocked', message: 'POST x/cart/add.js blocked', count: 2 }], log_summary: { blocked: 2 },
+    }
+    render(<ResultCard runId={1} r={r} />)
+    expect(screen.getByText('blocked · not verified')).toBeTruthy()
+    expect(screen.getByText(/Browser logs: blocked 2/)).toBeTruthy()
+  })
+})
+
+describe('New run form', () => {
+  it('sends the approved write scope only in approved write mode', async () => {
+    const calls: { url: string; body?: unknown }[] = []
+    mockFetch(backend, calls)
+    window.location.hash = '#/new'
+    render(<App />)
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/config')).toBe(true))
+    fireEvent.click(screen.getByLabelText(/Approved writes/))
+    fireEvent.change(screen.getByLabelText('Write scope'), { target: { value: 'checkout' } })
+    fireEvent.click(screen.getByText('Start exploration'))
+    expect(await screen.findByText(/path patterns starting with \//)).toBeTruthy()  // client-side validation
+    expect(calls.some((c) => c.url === '/api/runs' && c.body)).toBe(false)
+
+    fireEvent.change(screen.getByLabelText('Write scope'), { target: { value: '/cart/*' } })
+    fireEvent.click(screen.getByText('Start exploration'))
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/runs' && c.body)).toBe(true))
+    const post = calls.find((c) => c.url === '/api/runs' && c.body)!.body as { write_scope: string[] }
+    expect(post.write_scope).toEqual(['/cart/*'])
+  })
+
+  it('shows backend validation errors instead of failing silently', async () => {
+    mockFetch({
+      ...backend,
+      'POST /api/runs': new Response(JSON.stringify({ error: { code: 'bad_request', message: 'Production-labelled hosts are blocked.', request_id: 'r1' } }), { status: 400 }),
+    })
+    window.location.hash = '#/new'
+    render(<App />)
+    fireEvent.click(await screen.findByText('Start exploration'))
+    expect(await screen.findByText('Production-labelled hosts are blocked.')).toBeTruthy()
+  })
+})
+
+describe('Run queue state', () => {
+  it('shows the running job and cancels it', async () => {
+    const calls: { url: string; body?: unknown }[] = []
+    const run = { id: 7, url: 'http://127.0.0.1:8100/', stage: 'exploring', message: 'Exploring', ai_mode: 'heuristic',
+      max_screens: 5, created_at: '2026-12-07T10:00:00+00:00', updated_at: '2026-12-07T10:00:00+00:00', busy: true,
+      job: { id: 3, kind: 'discover', state: 'running', cancel_requested: 0 }, screens: [], test_cases: [], results: [] }
+    mockFetch({ ...backend, '/api/runs/7': run,
+      'POST /api/runs/7/cancel': { outcome: 'cancelling', run: { ...run, job: { ...run.job, cancel_requested: 1 } } } }, calls)
+    window.location.hash = '#/runs/7'
+    render(<App />)
+    fireEvent.click(await screen.findByText('Cancel', { selector: 'button' }))
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/runs/7/cancel')).toBe(true))
+    expect(await screen.findByText('Cancelling…')).toBeTruthy()
+  })
+})

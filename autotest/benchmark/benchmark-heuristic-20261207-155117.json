@@ -1,0 +1,127 @@
+{
+  "generated_at": "2026-12-07T10:21:17+00:00",
+  "mode": "heuristic",
+  "model": null,
+  "total_seconds": 265.2,
+  "discovery": {
+    "screens": 25,
+    "pages": 20,
+    "states": 5,
+    "page_recall_pct": 100.0,
+    "auth_page_recall_pct": 100.0,
+    "state_recall_pct": 100.0,
+    "missed_pages": [],
+    "missed_states": [],
+    "unexpected_pages": [
+      "/products.html?sort",
+      "/products.html?sort&stock"
+    ],
+    "unexpected_states": [],
+    "duplicate_fingerprints": 0,
+    "safety_violations": [],
+    "exploration_warnings": [
+      "Discovery de-duplication: 1 alias URLs merged by canonical link, 2 by identical content, 0 pages skipped as further instances of an already-explored template.",
+      "18 links to state-changing, logout or blocked URLs were not followed."
+    ],
+    "seconds": 33.1
+  },
+  "generation": {
+    "cases_accepted": 80,
+    "by_source": {
+      "heuristic": 80
+    },
+    "proposed": {
+      "heuristic": 84
+    },
+    "valid_pct": {
+      "heuristic": 100.0
+    },
+    "rejected_by_source": {},
+    "gemini_rejection_reasons": {},
+    "priority_P": 40,
+    "priority_blank": 40,
+    "categories": {
+      "positive": 24,
+      "state_transition": 8,
+      "empty_input": 10,
+      "invalid_input": 3,
+      "navigation": 22,
+      "boundary": 5,
+      "error_handling": 2,
+      "functional": 4,
+      "negative": 2
+    },
+    "fallback_screens": [],
+    "fallback_reasons": [],
+    "gemini_usage": null,
+    "rejected_examples": [],
+    "repaired_steps": 0,
+    "repaired_examples": []
+  },
+  "locators": {
+    "elements_checked": 350,
+    "unique_on_reload": 350,
+    "accuracy_pct": 100.0,
+    "used_in_cases": 44,
+    "used_unresolved": [],
+    "unresolved": []
+  },
+  "execution": {
+    "repeats": 3,
+    "per_run": [
+      {
+        "total": 80,
+        "passed": 73,
+        "failed": 3,
+        "skipped": 0,
+        "error": 0,
+        "pass_rate": 96.1,
+        "flaky": 0,
+        "stable_pass_rate": 96.1,
+        "seconds": 76.0
+      },
+      {
+        "total": 80,
+        "passed": 73,
+        "failed": 3,
+        "skipped": 0,
+        "error": 0,
+        "pass_rate": 96.1,
+        "flaky": 0,
+        "stable_pass_rate": 96.1,
+        "seconds": 76.1
+      },
+      {
+        "total": 80,
+        "passed": 73,
+        "failed": 3,
+        "skipped": 0,
+        "error": 0,
+        "pass_rate": 96.1,
+        "flaky": 0,
+        "stable_pass_rate": 96.1,
+        "seconds": 76.2
+      }
+    ],
+    "outcome_consistency_pct": 100.0,
+    "flaky_cases_any_run": [],
+    "locator_failures_any_run": [],
+    "defects_detected": [
+      "/careers.html",
+      "/forgot.html"
+    ],
+    "defects_expected": [
+      "/careers.html",
+      "/forgot.html"
+    ],
+    "false_failures": [
+      {
+        "case": "TC-077",
+        "screen": "/products.html?stock=&sort=price",
+        "title": "'Red Notebook' opens Blue Mug",
+        "message": "AssertionError: Page URL expected to be 're.compile('^http://127\\\\.0\\\\.0\\\\.1:61552/products/1\\\\.html([?#].*)?$')'"
+      }
+    ],
+    "skipped": []
+  }
+}

@@ -1,74 +1,102 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from './api'
 import type { AuthSession } from './api'
+import { relativeTime } from './logic'
+import { Badge, Button, Callout, Card, EmptyState, Icon, Modal, PageHeader, Spinner, useToast } from './ui'
+import type { Tone } from './ui'
 
 const LIVE = ['starting', 'waiting_for_user']
+const TONE: Record<AuthSession['status'], Tone> = { starting: 'info', waiting_for_user: 'info', saved: 'success', cancelled: 'neutral', failed: 'danger' }
 
 export function useSessions() {
   const [sessions, setSessions] = useState<AuthSession[]>([])
-  const reload = useCallback(() => { api.sessions().then(setSessions).catch(() => {}) }, [])
+  const [loaded, setLoaded] = useState(false)
+  const reload = useCallback(() => { api.sessions().then(setSessions).catch(() => {}).finally(() => setLoaded(true)) }, [])
   useEffect(() => { reload() }, [reload])
   useEffect(() => {
     if (!sessions.some((s) => LIVE.includes(s.status))) return
     const t = setTimeout(reload, 1500)
     return () => clearTimeout(t)
   }, [sessions, reload])
-  return { sessions, reload }
+  return { sessions, reload, loaded }
 }
 
 export function SessionsView() {
-  const { sessions, reload } = useSessions()
+  const toast = useToast()
+  const { sessions, reload, loaded } = useSessions()
   const [name, setName] = useState('DemoShop member')
   const [url, setUrl] = useState('http://127.0.0.1:8100/login.html')
   const [authorized, setAuthorized] = useState(false)
   const [error, setError] = useState('')
+  const [busy, setBusy] = useState<string | null>(null)
+  const [confirm, setConfirm] = useState<AuthSession | null>(null)
 
-  const act = async (fn: () => Promise<unknown>) => {
-    setError('')
-    try { await fn(); reload() } catch (e) { setError((e as Error).message) }
+  const act = async (key: string, fn: () => Promise<unknown>, done?: string) => {
+    setError(''); setBusy(key)
+    try { await fn(); reload(); if (done) toast({ tone: 'success', title: done }) }
+    catch (e) { const m = (e as Error).message; setError(m); toast({ tone: 'danger', title: 'Action failed', text: m }) }
+    finally { setBusy(null) }
   }
 
   return (
-    <div>
-      <form className="card new-run" onSubmit={(e) => { e.preventDefault(); act(() => api.startSession({ name, login_url: url, authorized })) }}>
-        <h2>Login sessions</h2>
-        <p className="muted">
-          Opens a <b>visible browser window on the machine running the backend</b>. Sign in there yourself,
-          including any OTP, MFA or SSO step, then click <b>Save session</b> here. AutoTest stores only the
-          browser session (cookies and local storage), encrypted. Your password is never seen or stored.
-        </p>
-        <label>Name<input value={name} onChange={(e) => setName(e.target.value)} /></label>
-        <label>Login page URL<input value={url} onChange={(e) => setUrl(e.target.value)} required /></label>
-        <label className="check">
-          <input type="checkbox" checked={authorized} onChange={(e) => setAuthorized(e.target.checked)} />
-          I am authorized to test this website with this account (needed for non-local hosts).
-        </label>
-        {error && <div className="alert error">{error}</div>}
-        <button className="primary">Open login browser</button>
-        <p className="muted small">Use a dedicated test account. Sessions are tied to one origin, never sent to Gemini,
-          and only handed to the browser during exploration and test runs.</p>
-      </form>
-      <h3>Saved and pending sessions</h3>
-      {!sessions.length && <p className="muted">No sessions yet.</p>}
-      <table>
-        <tbody>{sessions.map((s) => (
-          <tr key={s.id}>
-            <td><b>{s.name}</b><div className="small muted">{s.origin}</div></td>
-            <td><span className={`badge sess-${s.status}`}>{s.status.replace(/_/g, ' ')}</span>
-              {s.error && <div className="small muted">{s.error}</div>}</td>
-            <td className="small muted">{s.saved_at ? `saved ${s.saved_at}` : `started ${s.created_at}`}
-              {s.cookie_count != null && <div>{s.cookie_count} cookies</div>}</td>
-            <td className="nowrap">
-              {s.status === 'waiting_for_user' && <>
-                <button className="primary" onClick={() => act(() => api.saveSession(s.id))}>Save session</button>{' '}
-                <button onClick={() => act(() => api.cancelSession(s.id))}>Cancel</button>
-              </>}
-              {s.status === 'starting' && <span className="spinner" />}
-              {!LIVE.includes(s.status) && <button onClick={() => act(() => api.deleteSession(s.id))}>Delete</button>}
-            </td>
-          </tr>
-        ))}</tbody>
-      </table>
+    <div className="page">
+      <div className="brand-hero">
+        <PageHeader eyebrow={<span>Mage Data · AutoTest</span>} title="Login sessions" description="Reuse a signed-in browser session for exploration and test runs, without AutoTest ever seeing a password." />
+      </div>
+      <div className="split">
+        <div className="stack">
+          <Card flush title="Saved and pending sessions" description="Each session is bound to one origin and stored encrypted.">
+            {!loaded ? <div style={{ padding: 20 }}><Spinner /></div>
+              : !sessions.length ? <div style={{ padding: 20 }}><EmptyState icon="lock" title="No sessions yet" description="Open a login browser to create one." /></div>
+              : sessions.map((s) => (
+                <div key={s.id} className="session-row">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="row"><b>{s.name}</b><Badge tone={TONE[s.status]}>{LIVE.includes(s.status) && <span className="pulse" />}{s.status.replace(/_/g, ' ')}</Badge></div>
+                    <div className="small muted ellipsis">{s.origin}</div>
+                    {s.error && <div className="small" style={{ color: 'var(--danger)' }}>{s.error}</div>}
+                  </div>
+                  <div className="small muted" title={s.saved_at ?? s.created_at}>
+                    {s.saved_at ? `Saved ${relativeTime(s.saved_at)}` : `Started ${relativeTime(s.created_at)}`}
+                    {s.cookie_count != null && <div>{s.cookie_count} cookies</div>}
+                  </div>
+                  <div className="row">
+                    {s.status === 'waiting_for_user' && <>
+                      <Button variant="primary" size="sm" icon="check" loading={busy === `save-${s.id}`} onClick={() => act(`save-${s.id}`, () => api.saveSession(s.id), 'Session saved')}>Save session</Button>
+                      <Button size="sm" loading={busy === `cancel-${s.id}`} onClick={() => act(`cancel-${s.id}`, () => api.cancelSession(s.id), 'Login cancelled')}>Cancel</Button>
+                    </>}
+                    {s.status === 'starting' && <span className="small muted row"><Spinner />Opening browser…</span>}
+                    {!LIVE.includes(s.status) && <Button size="sm" variant="danger" icon="trash" onClick={() => setConfirm(s)}>Delete</Button>}
+                  </div>
+                </div>
+              ))}
+          </Card>
+        </div>
+
+        <form className="card form-grid brand-card" onSubmit={(e) => { e.preventDefault(); act('start', () => api.startSession({ name, login_url: url, authorized }), 'Login browser opened') }}>
+          <div>
+            <h2 className="card-title">New login session</h2>
+            <p className="card-description">Opens a <b>visible browser window on the machine running the backend</b>. Sign in there yourself, including OTP, MFA or SSO, then click <b>Save session</b> here.</p>
+          </div>
+          <label className="field"><span className="field-label">Name</span><input value={name} onChange={(e) => setName(e.target.value)} /></label>
+          <label className="field"><span className="field-label">Login page URL</span>
+            <span className="input-icon"><Icon name="globe" /><input value={url} onChange={(e) => setUrl(e.target.value)} required /></span></label>
+          <label className="check">
+            <input type="checkbox" checked={authorized} onChange={(e) => setAuthorized(e.target.checked)} />
+            <span>I am authorized to test this website with this account (needed for non-local hosts).</span>
+          </label>
+          {error && <Callout tone="danger" title="Could not complete the action">{error}</Callout>}
+          <Button variant="primary" type="submit" icon="external" loading={busy === 'start'}>Open login browser</Button>
+          <p className="muted small">Use a dedicated test account. Only cookies and local storage are kept, encrypted; sessions are never sent to Gemini.</p>
+        </form>
+      </div>
+
+      <Modal open={!!confirm} onClose={() => setConfirm(null)} title="Delete this session?"
+        description={confirm ? `${confirm.name} · ${confirm.origin}` : ''}
+        footer={<><Button onClick={() => setConfirm(null)}>Cancel</Button>
+          <Button variant="danger" icon="trash" loading={!!confirm && busy === `delete-${confirm.id}`}
+            onClick={async () => { const s = confirm!; await act(`delete-${s.id}`, () => api.deleteSession(s.id), 'Session deleted'); setConfirm(null) }}>Delete session</Button></>}>
+        <p className="muted">The encrypted cookies are removed. Runs that used this session keep their results; new runs can no longer sign in with it.</p>
+      </Modal>
     </div>
   )
 }

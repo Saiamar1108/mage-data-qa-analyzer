@@ -38,8 +38,9 @@ def _free_port() -> int:
 
 def _serve_demo() -> tuple[subprocess.Popen, str]:
     port = _free_port()
-    proc = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1",
-                             "--directory", str(DEMO)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # demo_server.py serves demo_site/ plus the stateful cart, search and 404 handling.
+    proc = subprocess.Popen([sys.executable, str(BACKEND / "demo_server.py"), str(port)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(50):
         try:
             socket.create_connection(("127.0.0.1", port), timeout=0.2).close()

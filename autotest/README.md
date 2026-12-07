@@ -39,6 +39,52 @@ The pipeline has one plain orchestrator and no AI agents. AI is used in exactly 
 - script function `test_TC_031`
 - result, attempt history and evidence in `tests/artifacts/attempt-N/TC-031.{png,json,zip}`
 
+### Stage 3: verification instead of pass counts
+
+**Execution modes** (chosen per run in the dashboard):
+- **Read-only** (default). Exploration and tests may only read. A case that needs a state-changing request (e.g. Add to cart) is not run and is reported **blocked**. If the runtime guard blocks a first-party write during any test, that test is also reported blocked, whatever pytest said.
+- **Approved writes**, for a test environment you control. You list same-origin path patterns (e.g. `/cart/*`). Only those writes are allowed. `/*` and checkout, payment, order, delete and logout paths are refused when the run is created.
+- **Always blocked**, in every mode: payment hosts, checkouts, payments, order cancel/delete, account delete, delete/destroy URLs, logout. Bot challenges (e.g. Cloudflare "verify you are human") stop exploration and mark tests blocked. They are never bypassed.
+
+**No false passes.** The validator rejects cases that cannot fail for the right reason:
+- a write with no state check (a count change, a changed or hidden element, a new page or persisted data); `expect_visible` of something that was already there does not count;
+- checks that would also pass if the click did nothing: re-checking the clicked control, or text already on the page;
+- assertions on a page that was never observed (after a POST submit, only header/footer elements can be checked);
+- a GET search with a term that the explored results page did not use. This was TC-026 on sauce-demo: the header search is limited to products, so searching a blog title returns nothing;
+- clicks on disabled controls ("Sold out" is checked with `expect_disabled`);
+- `expect_invalid` without an observed constraint (required, type, minlength, pattern, number min/max); letters typed into number fields.
+
+**Cart and state verification.**
+- New steps: `expect_number` (+N/-N from the case's own baseline, `=N` only for the observed initial value), `expect_changed`, `expect_hidden`, `expect_enabled`, `expect_disabled`, `expect_value` and `reload`.
+- In approved mode, exploration performs at most 2 in-scope writes. It records the resulting states (e.g. a cart with items) as setup screens, and generated tests replay that setup. 2 screen slots are kept for these states.
+
+**Duplicates by intent.** Cases are compared by their element identities (kind, label, link or form target), the data entered and the checks made, not by title or screen. Header and footer navigation is tested once. Removed duplicates are listed in the report.
+
+**Discovery.**
+- Canonical-link and same-template de-duplication.
+- Search forms are expanded into a results page and a no-results page.
+- Links to state-changing URLs are never followed.
+- Global navigation is detected on at least 60% of pages.
+
+**Logs are classified** as application, third_party, browser, blocked (AutoTest's own aborted requests, e.g. `net::ERR_FAILED` / `Failed to fetch` after a blocked write), network or framework. Failures get a kind: http_error, assertion, locator, timeout, network, blocked, bot_challenge, missing_credential or test_design.
+
+**Report.** It includes:
+- totals, and passed, failed, blocked and skipped counts;
+- two pass rates: over verified cases, and over everything executed (blocked cases count against it);
+- mandatory (P) results, flaky tests, and stability across executions;
+- functional coverage (Search, Cart, Login, …), the scenario-type distribution and positive/negative counts;
+- duplicates, unverified actions, duration, failure kinds and log totals;
+- `scripts/index.json`, which maps each case to its script line.
+
+**Engineering.**
+- Runs are processed as persistent jobs in the database. `AUTOTEST_MAX_CONCURRENT_RUNS` (default 2) limits
+  running jobs across all workers, and `AUTOTEST_MAX_QUEUED_JOBS` (default 20) limits waiting ones. A run can
+  be cancelled while queued or running.
+- The API starts an embedded worker. To run workers as separate processes, set `AUTOTEST_EMBEDDED_WORKER=0`
+  and start `python -m app.worker`. Workers share the SQLite database, so they must run on the same host.
+- API input limits; the frontend shows backend errors.
+- Frontend tests use Vitest.
+
 ### Stage 2 features
 
 **1. Authenticated exploration (Login sessions page)**
@@ -89,6 +135,9 @@ Results and evidence:
 - A test that fails and then passes is counted as passed and listed as **flaky**. The report also shows a *stable pass rate* that excludes flaky tests.
 - Every attempt keeps its own screenshot and log.
 - Failed attempts also keep a Playwright trace (`AUTOTEST_TRACE=failure|always|off`), which you can open with `npx playwright show-trace`.
+- Failed attempts also keep the page DOM. `environment.json` (and the report header) records the Chromium version and settings used.
+- Each test has its own limit (`AUTOTEST_TEST_TIMEOUT_S`, default 90). A crashed or stuck browser is relaunched for the next test. When the whole suite reaches `AUTOTEST_EXEC_TIMEOUT_S`, the tests that finished keep their results and the rest are reported "Not run", never passed.
+- Exploration and execution share `AUTOTEST_VIEWPORT` (default `1280x800`), `AUTOTEST_LOCALE` (`en-US`) and `AUTOTEST_TIMEZONE` (`UTC`). Only Chromium is supported: `AUTOTEST_BROWSER` refuses other values.
 
 **5. Benchmarking**
 
@@ -111,12 +160,19 @@ Put `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) in the repo-root `.env` or 
 Run each of these in its own terminal:
 
 ```bash
-autotest/backend/.venv/bin/python -m http.server 8100 --bind 127.0.0.1 --directory autotest/backend/demo_site
+autotest/backend/.venv/bin/python autotest/backend/demo_server.py 8100
 ```
 
 ```bash
 cd autotest/backend && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
+
+The API has no authentication (by decision). Keep it on `127.0.0.1` or a trusted private network.
+
+Network safety settings (Phase 7):
+- `AUTOTEST_ALLOWED_HOSTS` (default `localhost,127.0.0.1,::1`): host names the API answers to. Requests with any other `Host` are refused, which blocks DNS-rebinding pages. Add the name you serve AutoTest under.
+- `AUTOTEST_ALLOWED_ORIGINS`: extra browser origins allowed to make changes besides the Vite UI (`http://localhost:5173`). Cross-site `POST`/`PATCH`/`DELETE` requests from other origins are refused.
+- `AUTOTEST_ALLOWED_PRIVATE_NETS` (default none): private ranges such as `10.20.0.0/16` that targets and their pages may reach. Link-local and cloud metadata addresses (`169.254.169.254`, `fe80::/10`) can never be reached. Loopback is reachable only when the target itself runs on this machine.
 
 ```bash
 cd autotest/frontend && npm install && npm run dev
@@ -127,10 +183,14 @@ Open http://localhost:5173. To explore DemoShop's members area:
 2. Sign in as `demo` / `demo123` with verification code `246810`, then click **Save session**.
 3. Pick the session when you start a run.
 
-Tests (51, including real Playwright crawls, sessions and execution against DemoShop):
+Tests (backend 73, including real Playwright crawls, sessions and execution against DemoShop; frontend 9):
 
 ```bash
 cd autotest/backend && .venv/bin/python -m pytest -q
+```
+
+```bash
+cd autotest/frontend && npm test && npm run build
 ```
 
 Benchmark:
@@ -144,6 +204,7 @@ cd autotest/backend && .venv/bin/python benchmark.py --mode gemini --repeats 3
 DemoShop has:
 - **15 pages:** forms with required, email, minlength, maxlength and pattern rules; a product template; a hash-routed web app (`#/dashboard`, `#/reports`, `#/help`) with infinite "Load more" pagination; and a sign-in with an **OTP step** that guards `/members.html` and `/members/orders.html`.
 - **5 UI states:** Billing and Notifications tabs, a membership-card modal, an order-actions menu, and a size-guide modal.
+- **A stateful cart** (`demo_server.py`): "Cart (N)" in the header, Add to cart (POST), quantity update, remove links, a sold-out product with a disabled button, and product search. `DEMO_BROKEN_CART=1` turns Add to cart into a silent no-op, so the tests can prove that a broken cart fails instead of passing.
 - **Safety traps:** Delete account, Pay now, Log out, Sign out and Cancel order.
 - **Two planted defects:** the Careers and Forgot password links return 404.
 
@@ -171,5 +232,10 @@ These are upper-bound numbers from a small deterministic fixture.
 - **Session key:** if `AUTOTEST_SESSION_KEY` is not set, the key file sits next to the encrypted sessions. That protects against accidental disclosure, not against someone with access to the machine.
 - **Personal data:** accessibility snapshots of logged-in pages (minus input values and token-like strings) are sent to Gemini. Do not use accounts whose visible data you may not share with the AI provider.
 - Validity checks use the browser's built-in constraints (`checkValidity`). Custom JavaScript validation is only covered by seen-text assertions.
-- No parallel execution. The dashboard has no login of its own: keep it on localhost.
+- **State verification is limited to what the page shows.** Tests read counters, elements and pages. They do not call the site's APIs or inspect its database. A cart that shows the right count but stores the wrong item passes unless the cart page shows the difference.
+- **Approved writes are only as safe as the scope you give.** Checkout, payment, login, registration and password-reset submissions are never performed against real sites. Their negative cases can only check that the page stayed signed out; nothing verifies the server's error message.
+- **Screen budget:** on larger sites the max-screens limit decides what is covered. Pages beyond it get no tests, and the report does not know they exist.
+- **Gemini output varies between runs.** Accepted case counts differed by about ±5 between identical DemoShop runs. The validator rejects 30–45% of Gemini drafts.
+- No parallel test execution within a run. The dashboard has no login of its own: keep it on localhost.
 - The authorization checkbox is an attestation; domain ownership is not verified.
+- **SSRF protection covers the browser, not everything.** Every browser connection goes through AutoTest's egress proxy, which refuses internal addresses after DNS resolution. The generated suite only gets the proxy when AutoTest runs it: a downloaded suite run on its own has no egress guard (`environment.json` records `egress_guard`).

@@ -25,18 +25,12 @@ from typing import Any, Iterator
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from .migrations import migrate
 from .safety import is_payment_url, validate_target
 
 log = logging.getLogger(__name__)
 
 LOGIN_TIMEOUT_S = 15 * 60
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS auth_sessions (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, origin TEXT NOT NULL, login_url TEXT NOT NULL,
-    status TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL, saved_at TEXT,
-    cookie_count INTEGER, origin_count INTEGER
-);
-"""
 
 
 def _now() -> str:
@@ -110,8 +104,7 @@ class SessionManager:
         self.headless = headless  # tests only; real logins are always headed
         self._events: dict[str, tuple[threading.Event, threading.Event]] = {}
         self._lock = threading.Lock()
-        with self._conn() as db:
-            db.executescript(_SCHEMA)
+        migrate(db_path)  # auth_sessions is part of the versioned schema
 
     def recover_interrupted(self) -> int:
         """Call once at server startup: logins left open by a previous server process are dead."""

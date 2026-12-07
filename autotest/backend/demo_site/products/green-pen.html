@@ -8,11 +8,10 @@
 <a href="https://example.com/">Partner site</a>
 </nav></header><main><h1>Green Pen</h1>
 <p class="price">Price: $3</p>
-<label for="qty">Quantity</label>
-<input id="qty" name="quantity" type="number" min="1" max="10" value="1" required>
-<button type="button" id="add" onclick="document.getElementById('added').textContent='Added to cart'">Add to cart</button>
-<p id="added" role="status"></p>
-<button type="button" id="size-guide" onclick="document.getElementById('sg').showModal()">Size guide</button>
-<dialog id="sg"><h2>Size guide</h2><p>One size fits all.</p><button type="button" onclick="this.closest('dialog').close()">Close guide</button></dialog>
+<p class="stock">Out of stock</p>
+<form method="post" action="/cart/add">
+<input type="hidden" name="id" value="3">
+<button type="submit" id="add" disabled>Sold out</button>
+</form>
 <a href="/products.html">Back to products</a></main>
 <footer>DemoShop is a local test fixture for the AutoTest prototype.</footer></body></html>

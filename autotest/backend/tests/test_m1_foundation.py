@@ -57,12 +57,16 @@ def test_store_roundtrip(tmp_path):
     assert store.get_test_cases(run_id)[0].status == "pending"
 
 
-def test_interrupted_runs_are_failed_on_startup(tmp_path):
+def test_runs_in_progress_without_a_job_are_failed(tmp_path):
     store = Store(tmp_path / "t.sqlite3")
-    active = store.create_run("http://localhost/", "heuristic", 5)
-    store.set_stage(active, RunStage.GENERATING, "working")
+    orphan = store.create_run("http://localhost/", "heuristic", 5)
+    store.set_stage(orphan, RunStage.GENERATING, "working")
+    owned = store.create_run("http://localhost/", "heuristic", 5)
+    store.set_stage(owned, RunStage.EXPLORING, "working")
     done = store.create_run("http://localhost/", "heuristic", 5)
     store.set_stage(done, RunStage.AWAITING_REVIEW)
-    assert store.fail_interrupted_runs() == 1
-    assert store.get_run(active)["stage"] == "failed"
+    assert store.fail_orphaned_runs({owned}, older_than_s=60) == []  # just updated: may be about to be enqueued
+    assert store.fail_orphaned_runs({owned}, older_than_s=-1) == [orphan]
+    assert store.get_run(orphan)["stage"] == "failed"
+    assert store.get_run(owned)["stage"] == "exploring"  # a job is processing it
     assert store.get_run(done)["stage"] == "awaiting_review"

@@ -7,10 +7,12 @@ checked with an AST allowlist before it can be executed.
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
 
 from . import locators
 from .models import Screen, TestCase
+from .safety import BOT_CHALLENGE_JS, BOT_CHALLENGE_TEXT, HARD_BLOCKED_PATH, TELEMETRY_PATTERN
 from .steps import index_elements, validate_case
 
 HELPERS = '''"""Runtime helpers and safety guard for generated tests (do not edit)."""
@@ -18,17 +20,51 @@ import os
 import re
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect
 
 BASE_ORIGIN = {origin!r}
 PAYMENT_HOSTS = re.compile(r"(?i)(^|\\.)(stripe\\.com|paypal\\.com|braintreegateway\\.com|adyen\\.com|"
                            r"checkout\\.com|razorpay\\.com|squareup\\.com|klarna\\.com|authorize\\.net)$")
+HARD_BLOCKED_PATH = re.compile({hard_blocked!r})
+TELEMETRY = re.compile({telemetry!r})
+BOT_CHALLENGE_TEXT = re.compile({bot_text!r})
+BOT_CHALLENGE_JS = {bot_js!r}
+
+
+def blocked(kind, message):
+    """Stop the test as BLOCKED: a safety control or the site prevented verification."""
+    pytest.skip(f"AUTOTEST_BLOCKED[{{kind}}]: {{message}}")
+
+
+def check_bot_challenge(page):
+    try:
+        found = page.evaluate(BOT_CHALLENGE_JS)
+    except PlaywrightError:
+        return
+    if found and (found.get("selector") or BOT_CHALLENGE_TEXT.search(found.get("text") or "")):
+        blocked("bot_challenge", "The site showed a bot-protection challenge; AutoTest never bypasses it.")
+
+
+def settle(page):
+    try:
+        page.wait_for_load_state("domcontentloaded")
+        page.wait_for_load_state("networkidle", timeout=3000)
+    except PlaywrightError:
+        pass
+    check_bot_challenge(page)
 
 
 def goto(page, path):
     response = page.goto(BASE_ORIGIN + path, wait_until="domcontentloaded")
+    check_bot_challenge(page)
     if response is not None:
         assert response.status < 400, f"{{path}} returned HTTP {{response.status}}"
+    settle(page)
+
+
+def rx(pattern):
+    return re.compile(pattern)
 
 
 def secret(name):
@@ -38,6 +74,30 @@ def secret(name):
     return value
 
 
+def read_text(locator):
+    try:
+        return locator.first.inner_text(timeout=3000).strip()
+    except PlaywrightError:
+        return ""
+
+
+def _first_number(text):
+    m = re.search(r"\\d+", text or "")
+    return int(m.group()) if m else None
+
+
+def expect_number(locator, start_text, change):
+    """First number in the element's text equals the start value + change ('+1'), or a literal ('=0')."""
+    start = _first_number(start_text)
+    assert start is not None, f"No number in {{start_text!r}} at the start of the case"
+    expected = int(change[1:]) if change.startswith("=") else start + int(change)
+    expect(locator.first).to_have_text(re.compile(r"^\\D*" + str(expected) + r"(\\D|$)"))
+
+
+def expect_changed(locator, start_text):
+    expect(locator.first).not_to_have_text(start_text)
+
+
 def expect_validity(locator, valid):
     actual = locator.evaluate("el => el.checkValidity()")
     message = locator.evaluate("el => el.validationMessage")
@@ -45,30 +105,70 @@ def expect_validity(locator, valid):
     assert actual is valid, f"Expected field to be {{state}}; browser says: {{message or 'valid'}}"
 
 
+def expect_field_value(locator, value):
+    actual = locator.evaluate(
+        "el => el.tagName === 'SELECT' ? (el.selectedOptions[0] ? el.selectedOptions[0].text.trim() : '') : el.value")
+    assert actual == value, f"Expected value {{value!r}}, found {{actual!r}}"
+
+
 def expect_path(page, path):
+    path = path.split("?")[0]
     expect(page).to_have_url(re.compile("^" + re.escape(BASE_ORIGIN + path) + r"([?#].*)?$"))
 
 
 def expect_text(page, text):
     expect(page.get_by_text(text, exact=False).first).to_be_visible()
+
+
+def expect_no_text(page, text):
+    """The text is not shown anywhere on the page (e.g. an item a filter should exclude)."""
+    expect(page.get_by_text(text, exact=False)).to_have_count(0)
+
+
+def expect_accessible_name(locator):
+    """The element exposes a non-empty accessible name (label, aria-label or equivalent)."""
+    expect(locator.first).to_have_accessible_name(re.compile(r"\\S"))
 '''
 
-CONFTEST = '''"""Browser fixtures: isolated context, safety route guard, logs and screenshots (do not edit)."""
+CONFTEST = '''"""Browser fixtures: isolated context, safety route guard, logs and screenshots (do not edit).
+
+Reliability rules:
+* every test gets a fresh browser context (no shared cookies or storage);
+* a per-test time limit stops a hung test (it fails as a timeout) instead of using up the suite's limit;
+* if the browser crashed, disconnected or a test timed out, the next test gets a newly launched browser;
+* each finished test is appended to results-attempt-N.jsonl, so results survive a suite timeout;
+* failures keep a screenshot, the page HTML, the browser log and a Playwright trace.
+"""
+import fnmatch
 import json
 import os
+import signal
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import sync_playwright
 
-from autotest_helpers import BASE_ORIGIN, PAYMENT_HOSTS
+from autotest_helpers import BASE_ORIGIN, HARD_BLOCKED_PATH, PAYMENT_HOSTS, TELEMETRY
 
 ARTIFACTS = Path(os.environ.get("AUTOTEST_ARTIFACTS", "artifacts"))
-ALLOW_WRITES = os.environ.get("AUTOTEST_ALLOW_WRITES") == "1"
+WRITE_SCOPE = json.loads(os.environ.get("AUTOTEST_WRITE_SCOPE", "[]"))  # approved same-origin path patterns
 ACTION_TIMEOUT_MS = int(os.environ.get("AUTOTEST_ACTION_TIMEOUT_MS", "5000"))
 NAV_TIMEOUT_MS = int(os.environ.get("AUTOTEST_NAV_TIMEOUT_MS", "15000"))
 TRACE = os.environ.get("AUTOTEST_TRACE", "failure")  # failure | always | off
+HEADLESS = os.environ.get("AUTOTEST_HEADED") != "1"
+TEST_TIMEOUT_S = int(os.environ.get("AUTOTEST_TEST_TIMEOUT_S", "90"))
+RESULTS = Path(os.environ.get("AUTOTEST_RESULTS_FILE", "results.jsonl"))
+PROXY = os.environ.get("AUTOTEST_PROXY")  # AutoTest's egress guard; absent when the suite is run on its own
+_w, _, _h = os.environ.get("AUTOTEST_VIEWPORT", "1280x800").partition("x")
+CONTEXT_OPTIONS = {
+    "viewport": {"width": int(_w), "height": int(_h)},
+    "locale": os.environ.get("AUTOTEST_LOCALE", "en-US"),
+    "timezone_id": os.environ.get("AUTOTEST_TIMEZONE", "UTC"),
+    "reduced_motion": "reduce",  # fewer animation-timing flakes
+}
+MAX_DOM_BYTES = 2_000_000
 
 
 def _origin(url):
@@ -76,37 +176,99 @@ def _origin(url):
     return f"{p.scheme}://{p.netloc}".lower()
 
 
+def _in_scope(url):
+    path = urlsplit(url).path or "/"
+    return any(fnmatch.fnmatchcase(path, p) or fnmatch.fnmatchcase(path, p.rstrip("*").rstrip("/") or "/")
+               for p in WRITE_SCOPE)
+
+
+def decide(method, url, resource_type):
+    """Mirror of app.safety.request_decision (the generated suite is self-contained)."""
+    host = urlsplit(url).hostname or ""
+    same = _origin(url) == BASE_ORIGIN
+    if PAYMENT_HOSTS.search(host):
+        return "payment provider"
+    if resource_type == "document" and not same:
+        return "off-site navigation"
+    write = method.upper() not in ("GET", "HEAD", "OPTIONS")
+    if same and HARD_BLOCKED_PATH.search(urlsplit(url).path or "/") and (resource_type == "document" or write):
+        return "destructive-action protection (checkout/payment/delete/logout path)"
+    if write:
+        if same and _in_scope(url):
+            return None
+        return f"{method.upper()} request outside the approved write scope" if WRITE_SCOPE else \\
+            f"{method.upper()} request (read-only mode)"
+    return None
+
+
+class _Browser:
+    """One Chromium per test session, relaunched when it crashed, disconnected or a test timed out."""
+
+    def __init__(self, pw):
+        self.pw, self.browser, self.suspect, self.launches = pw, None, False, 0
+
+    def get(self):
+        if self.browser is not None and (self.suspect or not self.browser.is_connected()):
+            try:
+                self.browser.close()
+            except Exception:
+                pass
+            self.browser = None
+        if self.browser is None:
+            self.browser = self.pw.chromium.launch(headless=HEADLESS, **({"proxy": {"server": PROXY}} if PROXY else {}))
+            self.launches += 1
+            self.suspect = False
+        return self.browser
+
+
 @pytest.fixture(scope="session")
-def browser():
+def browsers():
     with sync_playwright() as pw:
-        b = pw.chromium.launch(headless=True)
-        yield b
-        b.close()
+        holder = _Browser(pw)
+        env = {"browser": "chromium", "version": holder.get().version, "headless": HEADLESS, **CONTEXT_OPTIONS,
+               "action_timeout_ms": ACTION_TIMEOUT_MS, "navigation_timeout_ms": NAV_TIMEOUT_MS,
+               "test_timeout_s": TEST_TIMEOUT_S, "egress_guard": bool(PROXY)}
+        ARTIFACTS.mkdir(parents=True, exist_ok=True)
+        (ARTIFACTS / "environment.json").write_text(json.dumps(env))
+        yield holder
+        (ARTIFACTS / "environment.json").write_text(json.dumps({**env, "browser_launches": holder.launches}))
+        if holder.browser is not None:
+            try:
+                holder.browser.close()
+            except Exception:
+                pass
 
 
 @pytest.fixture()
-def page(browser, request):
+def page(browsers, request):
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     case_id = request.node.name.replace("test_", "").replace("_", "-")
-    log = {"console": [], "page_errors": [], "blocked_requests": [], "failed_requests": []}
+    log = {"console": [], "page_errors": [], "blocked_requests": [], "failed_requests": [], "http_errors": [],
+           "crashed": False, "started_at": time.time()}
     state = os.environ.get("AUTOTEST_STORAGE_STATE")  # saved login session (temp file, removed after run)
-    context = browser.new_context(viewport={"width": 1280, "height": 800},
+    browser = browsers.get()
+    context = browser.new_context(**CONTEXT_OPTIONS,  # fresh context = isolated session
                                   storage_state=state if state and Path(state).exists() else None)
 
     def guard(route):
         req = route.request
-        host = urlsplit(req.url).hostname or ""
-        same = _origin(req.url) == BASE_ORIGIN
-        if PAYMENT_HOSTS.search(host):
-            reason = "payment provider"
-        elif req.resource_type == "document" and not same:
-            reason = "off-site navigation"
-        elif req.method.upper() not in ("GET", "HEAD", "OPTIONS") and not (ALLOW_WRITES and same):
-            reason = f"{req.method} request (read-only mode)"
-        else:
+        reason = decide(req.method, req.url, req.resource_type)
+        if reason is None:
             return route.continue_()
-        log["blocked_requests"].append(f"{req.method} {req.url} - {reason}")
+        same = _origin(req.url) == BASE_ORIGIN
+        log["blocked_requests"].append({
+            "method": req.method, "url": req.url, "reason": reason, "resource_type": req.resource_type,
+            "same_origin": same, "telemetry": bool(TELEMETRY.search(req.url)),
+            # a first-party write the page tried to make: the test's outcome cannot be trusted
+            "app_write": same and req.method.upper() not in ("GET", "HEAD", "OPTIONS")
+            and not TELEMETRY.search(req.url) and req.resource_type in ("document", "fetch", "xhr", "other"),
+        })
         return route.abort()
+
+    def crashed(_page):
+        log["crashed"] = True
+        log["page_errors"].append("AUTOTEST_BROWSER_CRASH: the page crashed")
+        browsers.suspect = True
 
     context.route("**/*", guard)
     if TRACE != "off":
@@ -114,21 +276,65 @@ def page(browser, request):
     pg = context.new_page()
     pg.set_default_timeout(ACTION_TIMEOUT_MS)
     pg.set_default_navigation_timeout(NAV_TIMEOUT_MS)
-    pg.on("console", lambda m: log["console"].append(f"[{m.type}] {m.text}"))
+    pg.on("dialog", lambda d: d.dismiss())
+    pg.on("crash", crashed)
+    pg.on("console", lambda m: log["console"].append(
+        {"type": m.type, "text": m.text, "url": (m.location or {}).get("url", "")}))
     pg.on("pageerror", lambda e: log["page_errors"].append(str(e)))
-    pg.on("requestfailed", lambda r: log["failed_requests"].append(f"{r.method} {r.url}"))
+    pg.on("requestfailed", lambda r: log["failed_requests"].append(
+        {"method": r.method, "url": r.url, "error": r.failure or "", "resource_type": r.resource_type}))
+    pg.on("response", lambda r: log["http_errors"].append(
+        {"status": r.status, "url": r.url, "method": r.request.method, "resource_type": r.request.resource_type})
+        if r.status >= 400 else None)
     yield pg
+    report = getattr(request.node, "autotest_call_report", None)
+    failed = report is None or report.failed
+    if getattr(request.node, "autotest_timed_out", False) or not browser.is_connected():
+        browsers.suspect = True  # the next test starts with a new browser
     try:
-        pg.screenshot(path=str(ARTIFACTS / f"{case_id}.png"), full_page=True)
+        if browser.is_connected() and not log["crashed"]:
+            pg.screenshot(path=str(ARTIFACTS / f"{case_id}.png"), full_page=True, timeout=10000)
+            if failed:  # the DOM at the moment of failure, for diagnosis
+                (ARTIFACTS / f"{case_id}.html").write_text(pg.content()[:MAX_DOM_BYTES])
     except Exception as exc:  # page may be closed or crashed
         log["page_errors"].append(f"screenshot failed: {exc}")
-    log["url"] = pg.url
+    try:
+        log["url"] = pg.url
+    except Exception:
+        log["url"] = ""
+    log["browser_connected"] = browser.is_connected()
+    log["ended_at"] = time.time()
     (ARTIFACTS / f"{case_id}.json").write_text(json.dumps(log, indent=2))
-    if TRACE != "off":
-        report = getattr(request.node, "autotest_call_report", None)
-        failed = report is None or report.failed
-        context.tracing.stop(path=str(ARTIFACTS / f"{case_id}.zip") if failed or TRACE == "always" else None)
-    context.close()
+    try:
+        if TRACE != "off" and browser.is_connected():
+            context.tracing.stop(path=str(ARTIFACTS / f"{case_id}.zip") if failed or TRACE == "always" else None)
+    except Exception:
+        pass
+    try:
+        context.close()
+    except Exception:
+        browsers.suspect = True
+
+
+class TestTimeout(Exception):
+    pass
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    """Per-test time limit: a hung test fails as a timeout and the rest of the suite still runs."""
+    def expired(signum, frame):
+        item.autotest_timed_out = True
+        raise TestTimeout(f"AUTOTEST_TEST_TIMEOUT: the test exceeded the per-test limit of {TEST_TIMEOUT_S}s "
+                          "(timed out)")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.alarm(TEST_TIMEOUT_S)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -137,9 +343,22 @@ def pytest_runtest_makereport(item, call):
     report = outcome.get_result()
     if report.when == "call":
         item.autotest_call_report = report  # lets the page fixture keep traces only for failures
+    # one line per finished phase that decides the outcome, written as soon as it is known
+    if report.when == "call" or (report.when == "setup" and not report.passed):
+        message = ""
+        if report.failed or report.skipped:
+            text = report.longreprtext or ""
+            if report.skipped and isinstance(report.longrepr, tuple):
+                text = str(report.longrepr[2])
+            message = text
+        with RESULTS.open("a") as f:
+            f.write(json.dumps({"name": item.name, "when": report.when, "outcome": report.outcome,
+                                "seconds": round(report.duration, 3), "message": message[-4000:],
+                                "at": time.time()}) + "\\n")
 '''
 
-ALLOWED_IMPORTS = {"os", "re", "json", "pathlib", "urllib.parse", "pytest", "playwright.sync_api", "autotest_helpers"}
+ALLOWED_IMPORTS = {"os", "re", "json", "fnmatch", "pathlib", "urllib.parse", "pytest", "playwright.sync_api",
+                   "autotest_helpers", "signal", "time"}
 TEST_FILE_IMPORTS = {"playwright.sync_api", "autotest_helpers"}
 FORBIDDEN_CALLS = {"eval", "exec", "compile", "open", "__import__", "system", "popen", "remove", "rmtree",
                    "unlink", "run", "call", "Popen", "getattr", "setattr", "delattr", "globals", "locals"}
@@ -153,29 +372,52 @@ def func_name(case_id: str) -> str:
     return "test_" + case_id.replace("-", "_")
 
 
+def _var(element_id: str) -> str:
+    return "start_" + element_id.replace("-", "_")
+
+
+def _open_screen(screen: Screen, screens_by_id, elements) -> list[str]:
+    lines = []
+    for setup in screen.setup:  # approved write that produced this state, e.g. add an item first
+        source = screens_by_id[setup["screen_id"]]
+        lines += [f"goto(page, {source.path!r})",
+                  f"{locators.render(elements[setup['element_id']].locator)}.click()", "settle(page)"]
+    lines.append(f"goto(page, {screen.path!r})")
+    for element_id in screen.entry:  # UI state (tab, menu, modal): replay the trigger clicks
+        lines += [f"{locators.render(elements[element_id].locator)}.click()",
+                  "page.wait_for_timeout(300)"]
+    return lines
+
+
 def _step_code(step, screens_by_id, elements) -> list[str]:
     a = step.action
     if a == "goto":
-        screen = screens_by_id[step.screen_id]
-        lines = [f"goto(page, {screen.path!r})"]
-        for element_id in screen.entry:  # UI state (tab, menu, modal): replay the trigger clicks
-            lines += [f"{locators.render(elements[element_id].locator)}.click()",
-                      "page.wait_for_timeout(300)"]
-        return lines
+        return _open_screen(screens_by_id[step.screen_id], screens_by_id, elements)
+    if a == "reload":
+        return ["page.reload(wait_until='domcontentloaded')", "settle(page)"]
     if a == "expect_url":
         return [f"expect_path(page, {screens_by_id[step.screen_id].path!r})"]
     if a == "expect_text":
         return [f"expect_text(page, {step.value!r})"]
+    if a == "expect_no_text":
+        return [f"expect_no_text(page, {step.value!r})"]
     loc = locators.render(elements[step.element_id].locator)
     value = f"secret({step.secret_env!r})" if step.secret_env else repr(step.value or "")
     return {
-        "click": [f"{loc}.click()", "page.wait_for_load_state('domcontentloaded')"],
+        "click": [f"{loc}.click()", "settle(page)"],
         "fill": [f"{loc}.fill({value})"],
         "select": [f"{loc}.select_option(label={step.value!r})"],
         "check": [f"{loc}.check()"],
         "expect_visible": [f"expect({loc}).to_be_visible()"],
+        "expect_hidden": [f"expect({loc}).to_be_hidden()"],
+        "expect_enabled": [f"expect({loc}).to_be_enabled()"],
+        "expect_disabled": [f"expect({loc}).to_be_disabled()"],
+        "expect_value": [f"expect_field_value({loc}, {step.value!r})"],
         "expect_invalid": [f"expect_validity({loc}, False)"],
         "expect_valid": [f"expect_validity({loc}, True)"],
+        "expect_number": [f"expect_number({loc}, {_var(step.element_id)}, {step.value!r})"],
+        "expect_changed": [f"expect_changed({loc}, {_var(step.element_id)})"],
+        "expect_accessible_name": [f"expect_accessible_name({loc})"],
     }[a]
 
 
@@ -186,7 +428,9 @@ def render_tests(cases: list[TestCase], screens: list[Screen]) -> str:
         '"""Generated by AutoTest from approved, validated test cases. Do not edit by hand."""',
         "from playwright.sync_api import expect",
         "",
-        "from autotest_helpers import expect_path, expect_text, expect_validity, goto, secret",
+        "from autotest_helpers import (expect_accessible_name, expect_changed, expect_field_value, expect_number,",
+        "                              expect_no_text, expect_path, expect_text, expect_validity, goto, read_text, rx,",
+        "                              secret, settle)",
         "",
     ]
     for case in cases:
@@ -194,13 +438,29 @@ def render_tests(cases: list[TestCase], screens: list[Screen]) -> str:
         if issues:
             raise ScriptValidationError(f"{case.id}: {issues[0]}")
         screen = screens_by_id[case.screen_id]
-        doc = (f"{case.id} | {screen.id} {screen.name} | {case.category} | priority={case.priority or '-'}\n"
-               f"{case.title}\nExpected: {case.expected_result}")
+        doc = (f"{case.id} | {screen.id} {screen.name} | {case.functionality or '-'} | {case.category} | "
+               f"priority={case.priority or '-'} | severity={case.severity or '-'} | "
+               f"proves={case.verification_level or '-'}" +
+               (" | requires approved writes" if case.requires_writes else "") +
+               f"\n{case.title}\nExpected: {case.expected_result}" +
+               "".join(f"\nVerifies: {v}" for v in case.verifies))
         lines += ["", "", f"def {func_name(case.id)}(page):", f"    {doc!r}"]
+        baseline = list(dict.fromkeys(s.element_id for s in case.steps
+                                      if s.action in ("expect_number", "expect_changed")))
         for n, step in enumerate(case.steps, 1):
             for code in _step_code(step, screens_by_id, elements):
                 lines.append(f"    {code}  # step {n}")
+            if n == 1:  # values compared later are read once the case's first screen is open
+                for element_id in baseline:
+                    loc = locators.render(elements[element_id].locator)
+                    lines.append(f"    {_var(element_id)} = read_text({loc})  # baseline")
     return "\n".join(lines) + "\n"
+
+
+def script_index(source: str) -> dict[str, int]:
+    """Test function name -> line number, for traceability in reports."""
+    return {line.split("(")[0].removeprefix("def ").strip(): n
+            for n, line in enumerate(source.splitlines(), 1) if line.startswith("def test_")}
 
 
 def validate_script(source: str, filename: str = "<generated>") -> None:
@@ -239,7 +499,9 @@ def build_suite(cases: list[TestCase], screens: list[Screen], origin: str, out_d
     """Write a self-contained pytest suite for approved cases. Returns the suite directory."""
     out_dir.mkdir(parents=True, exist_ok=True)
     files = {
-        "autotest_helpers.py": HELPERS.format(origin=origin),
+        "autotest_helpers.py": HELPERS.format(origin=origin, hard_blocked=HARD_BLOCKED_PATH.pattern,
+                                              telemetry=TELEMETRY_PATTERN.pattern, bot_text=BOT_CHALLENGE_TEXT.pattern,
+                                              bot_js=BOT_CHALLENGE_JS),
         "conftest.py": CONFTEST,
         "test_generated.py": render_tests(cases, screens),
         "pytest.ini": "[pytest]\naddopts = -p no:cacheprovider\n",
@@ -249,4 +511,5 @@ def build_suite(cases: list[TestCase], screens: list[Screen], origin: str, out_d
             validate_script(source, name)
     for name, source in files.items():
         (out_dir / name).write_text(source)
+    (out_dir / "index.json").write_text(json.dumps(script_index(files["test_generated.py"])))
     return out_dir

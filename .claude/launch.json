@@ -5,13 +5,8 @@
       "name": "autotest-demo-site",
       "runtimeExecutable": "autotest/backend/.venv/bin/python",
       "runtimeArgs": [
-        "-m",
-        "http.server",
-        "8100",
-        "--bind",
-        "127.0.0.1",
-        "--directory",
-        "autotest/backend/demo_site"
+        "autotest/backend/demo_server.py",
+        "8100"
       ],
       "port": 8100
     },

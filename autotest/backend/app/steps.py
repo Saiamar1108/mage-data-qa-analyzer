@@ -1,26 +1,36 @@
 """Validation of structured test steps against what exploration actually discovered.
 
-A test case is only accepted when every step references a real screen/element, uses an
-action that fits the element, never touches a destructive element, and never carries a
-credential literal.
+A test case is only accepted when every step references a real screen/element, uses an action that
+fits the element, never touches a destructive element, never carries a credential literal, makes no
+assumption the exploration did not observe, and verifies its own outcome: a case may not end with an
+unverified action, and a state-changing action must be followed by a check of the resulting state.
 """
 
 from __future__ import annotations
 
 import re
 
-from .models import Element, Screen, TestCase, TestCaseDraft, TestStep
+from .models import NEGATIVE_CATEGORIES, Element, Screen, TestCase, TestCaseDraft, TestStep
+from .quality import enrich
 
-MAX_STEPS = 15
+MAX_STEPS = 20
 MAX_VALUE_LEN = 500
 SECRET_ENV = re.compile(r"^AUTOTEST_[A-Z0-9_]{2,40}$")
 _FILLABLE = {"input", "textarea"}
 _VALIDATABLE = {"input", "textarea", "select"}
 _CLICKABLE = {"link", "button", "checkbox", "radio"}
+_ACTIONS = {"click", "fill", "select", "check", "reload"}
+_ASSERTIONS = {"expect_visible", "expect_hidden", "expect_text", "expect_url", "expect_invalid", "expect_valid",
+               "expect_enabled", "expect_disabled", "expect_value", "expect_number", "expect_changed",
+               "expect_accessible_name", "expect_no_text"}
+_NUMBER_VALUE = re.compile(r"^([+=-])(\d{1,4})$")
+_FIRST_NUMBER = re.compile(r"\d+")
+_NUMERIC = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+UNKNOWN = "?"  # current screen after an action whose destination was not observed (e.g. a POST submit)
 
 
 def _norm(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip().casefold()
+    return re.sub(r"\s+", " ", text or "").strip().casefold()
 
 
 def _text_corpus(screens: list[Screen]) -> str:
@@ -36,7 +46,13 @@ def _has_constraint(el: Element, value: str) -> bool:
         return el.required
     if el.pattern or (el.min_length and len(value) < el.min_length):
         return True
-    return (el.input_type or "") in ("email", "url", "number", "date") or el.kind == "select"
+    if (el.input_type or "") == "number":  # only an observed min/max can make a number invalid
+        try:
+            number = float(value)
+        except ValueError:
+            return False
+        return (el.min_value is not None and number < el.min_value) or (el.max_value is not None and number > el.max_value)
+    return (el.input_type or "") in ("email", "url", "date") or el.kind == "select"
 
 
 def index_elements(screens: list[Screen]) -> dict[str, Element]:
@@ -48,7 +64,8 @@ def normalize(draft: TestCaseDraft, screen_id: str) -> TestCaseDraft:
     steps = list(draft.steps)
     if not steps or steps[0].action != "goto":
         steps.insert(0, TestStep(action="goto", screen_id=screen_id))
-    return draft.model_copy(update={"steps": steps, "title": draft.title.strip()[:200]})
+    return draft.model_copy(update={"steps": steps, "title": draft.title.strip()[:200],
+                                    "functionality": draft.functionality.strip()[:60]})
 
 
 _SCREEN_ID = re.compile(r"^S\d+$")
@@ -79,6 +96,69 @@ def repair_screen_id_clicks(draft: TestCaseDraft, screens: list[Screen]) -> tupl
     return (draft.model_copy(update={"steps": steps}) if notes else draft), notes
 
 
+def requires_writes(case: TestCaseDraft, screens: list[Screen]) -> bool:
+    """Does the case change server state (a write click, or a screen whose setup performs one)?"""
+    screens_by_id = {s.id: s for s in screens}
+    elements = index_elements(screens)
+    for step in case.steps:
+        if step.action == "goto" and screens_by_id.get(step.screen_id or "") and screens_by_id[step.screen_id].setup:
+            return True
+        el = elements.get(step.element_id or "")
+        if step.action == "click" and el and el.writes:
+            return True
+    return False
+
+
+def _after_get_form(el: Element, screens: list[Screen], filled: dict[str, str], elements: dict[str, Element]) -> str:
+    """Which screen a GET form submit leads to, given the value typed into the form's field."""
+    from urllib.parse import urlsplit
+
+    action = urlsplit(el.form_action or "").path or "/"
+    values = {v for eid, v in filled.items() if elements[eid].form_action == el.form_action}
+    for s in screens:
+        if s.via and s.via.get("form_action") == action and s.via.get("value") in values:
+            return s.id
+    return UNKNOWN
+
+
+def template_sibling(el: Element, target: Screen | None) -> bool:
+    """The link leads to another instance of the explored screen's URL template (/products/2.html when
+    /products/1.html was explored). Its structure matches but its content (name, heading, URL) was never
+    observed, so checks of the explored instance's content would be assumptions."""
+    from urllib.parse import urlsplit
+
+    if target is None or el.kind != "link" or not el.href:
+        return False
+    href, seen = urlsplit(el.href).path, urlsplit(target.url).path
+    return href != seen and re.sub(r"\d+", "#", href) == re.sub(r"\d+", "#", seen)
+
+
+def _tautological(step: TestStep, last_click: tuple[Element, str | None], current: str | None,
+                  screens_by_id: dict[str, Screen]) -> bool:
+    """True when an assertion after a click would hold whether or not the click had any effect."""
+    clicked, before = last_click
+    if step.action in ("expect_visible", "expect_enabled"):
+        return step.element_id == clicked.id
+    if step.action == "expect_text" and before in screens_by_id and current in (UNKNOWN, before):
+        return _norm(step.value or "") in _text_corpus([screens_by_id[before]])
+    return False
+
+
+def _only_echoes_input(case: TestCaseDraft, elements: dict[str, Element]) -> bool:
+    """All checks are expect_value of literally typed text in fields that cannot alter it (no maxlength or
+    number range), or of the option a select was just set to: Playwright sets exactly that value, so the
+    check cannot fail and verifies no application behaviour."""
+    checks = [s for s in case.steps if s.action in _ASSERTIONS]
+    filled = {s.element_id for s in case.steps if s.action in ("fill", "select")}
+    if not checks or any(s.action != "expect_value" or s.element_id not in filled for s in checks):
+        return False
+    for s in checks:
+        el = elements.get(s.element_id or "")
+        if el is None or el.max_length or (el.input_type == "number"):
+            return False
+    return True
+
+
 def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
     screens_by_id = {s.id: s for s in screens}
     elements = index_elements(screens)
@@ -93,12 +173,27 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
         issues.append("First step must be 'goto'.")
 
     corpus = _text_corpus(screens)
+    start: str | None = None
     current: str | None = None
-    last_fill: dict[str, str] = {}  # element id -> last literal value filled
+    last_fill: dict[str, str] = {}  # element id -> last literal value filled/selected
+    acted = False  # an action happened since the case opened its screen
+    wrote = False  # a state-changing action happened
+    pending_action: str | None = None  # last action not yet followed by an assertion
+    pending_write: str | None = None  # last write not yet followed by a state check
+    # Oracle quality for the last click: (element, screen it was clicked on) until a check proves something.
+    # Re-checking the clicked element itself, or text the page showed before the click, passes even when the
+    # click did nothing, so such a check is not evidence of the outcome.
+    last_click: tuple[Element, str | None] | None = None
     for n, step in enumerate(case.steps, 1):
         where = f"Step {n} ({step.action})"
         if step.value is not None and len(step.value) > MAX_VALUE_LEN:
             issues.append(f"{where}: value too long.")
+        if step.action in _ASSERTIONS:
+            pending_action = None
+            if last_click and not _tautological(step, last_click, current, screens_by_id):
+                last_click = None
+        else:
+            last_click = None
         if step.action in ("goto", "expect_url"):
             screen = screens_by_id.get(step.screen_id or "")
             if not screen:
@@ -106,10 +201,20 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
                 continue
             if step.action == "expect_url":
                 here = screens_by_id.get(current or "")
-                if not here or here.path != screen.path:
+                if not here or here.path.split("?")[0] != screen.path.split("?")[0]:
                     issues.append(f"{where}: navigation to {screen.id} was never observed from the previous "
                                   "steps (unsupported assumption).")
+                pending_write = None
+            else:
+                if start is None:
+                    start = screen.id
+                if screen.error is None and screen.setup:
+                    wrote = True
+                last_fill = {}
             current = screen.id
+            continue
+        if step.action == "reload":
+            acted = True
             continue
         if step.action == "expect_text":
             text = (step.value or "").strip()
@@ -118,26 +223,69 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
             elif _norm(text) not in corpus:
                 issues.append(f"{where}: text '{text[:60]}' was never seen during exploration "
                               "(unsupported assumption about the page).")
+            elif start and _norm(text) not in _text_corpus([screens_by_id[start]]):
+                pending_write = None  # text that the starting page did not show: evidence of a change
+            continue
+
+        if step.action == "expect_no_text":
+            # Absence is evidence only for text the case's first screen showed and the screen reached did not.
+            text = _norm(step.value or "")
+            here = screens_by_id.get(current or "")
+            if not text:
+                issues.append(f"{where}: text to be absent is empty.")
+            elif not start or text not in _text_corpus([screens_by_id[start]]):
+                issues.append(f"{where}: the case's first screen never showed '{step.value[:60]}', so its absence "
+                              "proves nothing.")
+            elif not here:
+                issues.append(f"{where}: absence can only be checked on a screen that was observed.")
+            elif text in _text_corpus([here]):
+                issues.append(f"{where}: screen {here.id} showed '{step.value[:60]}' during exploration "
+                              "(unsupported assumption).")
+            elif not acted:
+                issues.append(f"{where}: nothing happened before checking that text disappeared.")
             continue
 
         el = elements.get(step.element_id or "")
         if not el:
             issues.append(f"{where}: unknown element '{step.element_id}'.")
             continue
-        if current is None:
-            issues.append(f"{where}: the screen reached by the previous step was not explored.")
-        elif not el.id.startswith(current + "-"):
-            issues.append(f"{where}: element {el.id} is not on the current screen {current}.")
+        on_screen = current not in (None, UNKNOWN) and el.id.startswith(current + "-")
+        if not on_screen and not el.global_nav:
+            if current is None:
+                issues.append(f"{where}: the screen reached by the previous step was not explored.")
+            elif current == UNKNOWN:
+                issues.append(f"{where}: the page after the previous action was never observed; only global "
+                              "navigation elements (header/footer) can be checked there.")
+            else:
+                issues.append(f"{where}: element {el.id} is not on the current screen {current}.")
+        if step.action in _ACTIONS:
+            acted = True
+            pending_action = f"{step.action} '{el.label}'"
         if step.action == "click":
+            last_click = (el, current)
             if el.kind not in _CLICKABLE:
                 issues.append(f"{where}: {el.kind} '{el.label}' cannot be clicked.")
             if el.destructive:
                 issues.append(f"{where}: '{el.label}' is destructive/payment-related and is never clicked.")
-            if el.kind == "link" or el.target_screen_id:
-                current = el.target_screen_id  # None for links we did not explore
+            if el.disabled:
+                issues.append(f"{where}: '{el.label}' was observed disabled; clicking it cannot succeed "
+                              "(use expect_disabled).")
+            if el.writes:
+                wrote = True
+                pending_write = f"'{el.label}'"
+            if el.kind == "button" and el.form_method == "get" and el.form_action:
+                current = _after_get_form(el, screens, last_fill, elements)
+            elif el.target_screen_id and template_sibling(el, screens_by_id.get(el.target_screen_id)):
+                current = None  # same template, different item: that page itself was not explored
+            elif el.target_screen_id:
+                current = el.target_screen_id
+            elif el.kind == "link" or el.writes or (el.kind == "button" and el.form_action):
+                current = UNKNOWN if (el.writes or el.form_action) else None  # unexplored destination
         elif step.action == "fill":
             if el.kind not in _FILLABLE:
                 issues.append(f"{where}: {el.kind} '{el.label}' cannot be filled.")
+            if el.disabled:
+                issues.append(f"{where}: '{el.label}' was observed disabled.")
             if el.sensitive and step.value == "" and not step.secret_env:
                 pass  # leaving a credential field empty is fine: no secret involved
             elif el.sensitive:
@@ -149,6 +297,9 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
                 issues.append(f"{where}: secret_env must match AUTOTEST_<NAME>.")
             elif step.value is None and not step.secret_env:
                 issues.append(f"{where}: fill needs a value (use \"\" to leave a field empty).")
+            if (el.input_type or "") == "number" and step.value and not _NUMERIC.match(step.value.strip()):
+                issues.append(f"{where}: '{el.label}' is a number field; browsers refuse non-numeric typing, so "
+                              f"{step.value[:20]!r} cannot be entered (test numbers out of range instead).")
         elif step.action == "select":
             if el.kind != "select":
                 issues.append(f"{where}: '{el.label}' is not a select.")
@@ -164,19 +315,120 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
             if step.action == "expect_invalid" and filled is not None and not _has_constraint(el, filled):
                 issues.append(f"{where}: '{el.label}' has no discovered constraint that would reject "
                               f"{filled[:30]!r} (unsupported business-rule assumption).")
+            if step.action == "expect_invalid" and filled is None and not el.required:
+                issues.append(f"{where}: '{el.label}' is not required, so it is not invalid without input.")
             if (step.action == "expect_invalid" and el.max_length and filled is not None
                     and len(filled) > el.max_length and filled.strip()
                     and not (el.min_length and len(filled) < el.min_length)
                     and (el.input_type or "") not in ("email", "url", "number")):
                 issues.append(f"{where}: maxlength is enforced by truncating input, not by field validity; "
-                              "an over-long value cannot make '{el.label}' invalid.".replace("{el.label}", el.label))
-        if step.action == "fill" and step.value is not None:
+                              f"an over-long value cannot make '{el.label}' invalid.")
+        elif step.action in ("expect_enabled", "expect_disabled"):
+            if el.kind in ("link",):
+                issues.append(f"{where}: links have no enabled/disabled state.")
+            elif step.action == "expect_disabled" and not el.disabled:
+                issues.append(f"{where}: '{el.label}' was observed enabled (unsupported assumption).")
+            elif step.action == "expect_enabled" and el.disabled:
+                issues.append(f"{where}: '{el.label}' was observed disabled (unsupported assumption).")
+        elif step.action == "expect_value":
+            if el.kind not in _VALIDATABLE:
+                issues.append(f"{where}: '{el.label}' has no value.")
+            elif last_fill.get(el.id) != step.value:
+                issues.append(f"{where}: expect_value must check a value this case entered or selected.")
+        elif step.action == "expect_number":
+            m = _NUMBER_VALUE.match(step.value or "")
+            observed = _FIRST_NUMBER.search(el.label or "")
+            if not m:
+                issues.append(f"{where}: value must look like '+1', '-1' or '=0'.")
+            elif not observed:
+                issues.append(f"{where}: '{el.label}' showed no number during exploration.")
+            elif m.group(1) == "=":
+                if acted or int(m.group(2)) != int(observed.group()):
+                    issues.append(f"{where}: an absolute count is only allowed for the observed initial value "
+                                  f"({observed.group()}); use a relative change after actions.")
+            elif not acted:
+                issues.append(f"{where}: a relative change needs an action before it.")
+            if start and not (el.global_nav or el.id.startswith(start + "-")):
+                issues.append(f"{where}: counts are compared with the case's first screen, so the element must be "
+                              "global navigation or on that screen.")
+            pending_write = None
+        elif step.action == "expect_changed":
+            if not acted:
+                issues.append(f"{where}: nothing happened before checking for a change.")
+            if start and not (el.global_nav or el.id.startswith(start + "-")):
+                issues.append(f"{where}: changes are compared with the case's first screen, so the element must be "
+                              "global navigation or on that screen.")
+            pending_write = None
+        elif step.action == "expect_accessible_name":
+            if el.locator.strategy in ("role", "label"):
+                issues.append(f"{where}: '{el.label}' is located by its accessible name, so checking that the name "
+                              "exists cannot fail (tautological).")
+        elif step.action == "expect_hidden":
+            pending_write = None  # something that was visible went away: evidence of a change
+        elif step.action == "expect_visible" and pending_write and el.global_nav and case.category in NEGATIVE_CATEGORIES:
+            # Negative case: the expected result is "state unchanged" (e.g. still signed out). Only meaningful
+            # because the executor reports any case whose write was blocked as 'blocked', never 'passed'.
+            pending_write = None
+        # Otherwise expect_visible never verifies a write: the element was already there before the action.
+        if step.action in ("fill", "select") and step.value is not None:
             last_fill[el.id] = step.value
+    if _only_echoes_input(case, elements):
+        issues.append("The case only reads back the text it typed; that passes for any editable field and "
+                      "verifies no behaviour (check validity, a result page or a length/range limit instead).")
+    if last_click and not pending_action and case.steps[-1].action in _ASSERTIONS:
+        issues.append(f"The checks after clicking '{last_click[0].label}' would also pass if the click did nothing "
+                      "(re-checking the clicked control or text that was already on the page is not evidence).")
+    if pending_action:
+        issues.append(f"The case ends with {pending_action} and never checks its outcome "
+                      "(a click or input is not proof that it worked).")
+    if pending_write:
+        issues.append(f"The state-changing action {pending_write} is never verified (check a count, a changed "
+                      "element, the resulting page or persisted data).")
     return issues
+
+
+# ---- duplicate detection -------------------------------------------------------------
+def _element_identity(el: Element) -> tuple:
+    from urllib.parse import urlsplit
+
+    target = urlsplit(el.href).path if el.href else (urlsplit(el.form_action).path if el.form_action else "")
+    return el.kind, _norm(el.label), target
+
+
+def intent_key(case: TestCaseDraft, screens: list[Screen]) -> tuple:
+    """What the case does, independent of which copy of a shared element it uses.
+
+    Two cases clicking the global 'Log In' link from different pages and checking the same destination
+    have the same intent. Different inputs or different checks are different intents.
+    """
+    screens_by_id = {s.id: s for s in screens}
+    elements = index_elements(screens)
+    steps = list(case.steps)
+    core = [elements.get(s.element_id or "") for s in steps[1:] if s.element_id]
+    only_global = bool(core) and all(e is not None and e.global_nav for e in core)
+    out = []
+    for i, s in enumerate(steps):
+        if s.action == "goto" and i == 0 and only_global:
+            out.append(("goto", "*"))  # the page it started from does not change what is tested
+            continue
+        if s.screen_id:
+            sc = screens_by_id.get(s.screen_id)
+            out.append((s.action, sc.template or sc.path if sc else s.screen_id))
+            continue
+        el = elements.get(s.element_id or "")
+        out.append((s.action, _element_identity(el) if el else s.element_id, _norm(s.value or ""), s.secret_env))
+    return tuple(out)
 
 
 def signature(case: TestCaseDraft) -> tuple:
     return tuple((s.action, s.element_id, s.screen_id, s.value, s.secret_env) for s in case.steps)
+
+
+def review_issues(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
+    """Validation plus wording rules: used for new proposals and human edits (not for stored cases at run time)."""
+    from .quality import wording_issues
+
+    return validate_case(case, screens) + wording_issues(case, screens)
 
 
 def accept_drafts(
@@ -184,30 +436,42 @@ def accept_drafts(
     screens: list[Screen],
     start_index: int = 1,
     repairs: list[str] | None = None,
+    duplicates: list[dict] | None = None,
 ) -> tuple[list[TestCase], list[str]]:
-    """Normalize, validate and de-duplicate (screen_id, draft, source) triples."""
+    """Normalize, validate and de-duplicate (screen_id, draft, source) triples.
+
+    Duplicates are detected by title on the same screen, by exact step signature and by intent
+    (see intent_key). Each rejected duplicate is recorded in `duplicates` with the case it duplicates.
+    """
     accepted: list[TestCase] = []
     rejected: list[str] = []
-    seen: set[tuple] = set()
+    titles: dict[tuple, str] = {}
+    intents: dict[tuple, str] = {}
     for screen_id, draft, source in drafts:
         draft = normalize(draft, screen_id)
         draft, notes = repair_screen_id_clicks(draft, screens)
         if notes and repairs is not None:
             repairs += [f"[{screen_id}/{source}] '{draft.title}': {n}" for n in notes]
-        issues = validate_case(draft, screens)
+        issues = review_issues(draft, screens)
         if issues:
             rejected.append(f"[{screen_id}/{source}] '{draft.title}': {issues[0]}")
             continue
-        sig = signature(draft)
         title_key = (screen_id, _norm(draft.title))
-        if title_key in seen:
-            rejected.append(f"[{screen_id}/{source}] '{draft.title}': duplicate title on this screen")
+        intent = intent_key(draft, screens)
+        dup_of, reason = None, ""
+        if title_key in titles:
+            dup_of, reason = titles[title_key], "same title on this screen"
+        elif intent in intents:
+            dup_of, reason = intents[intent], "same actions, data and checks"
+        if dup_of:
+            rejected.append(f"[{screen_id}/{source}] '{draft.title}': duplicate of {dup_of} ({reason})")
+            if duplicates is not None:
+                duplicates.append({"screen_id": screen_id, "title": draft.title, "source": source,
+                                   "duplicate_of": dup_of, "reason": reason})
             continue
-        seen.add(title_key)
-        if sig in seen:
-            rejected.append(f"[{screen_id}/{source}] '{draft.title}': duplicate of an earlier test case")
-            continue
-        seen.add(sig)
-        accepted.append(TestCase(id=f"TC-{start_index + len(accepted):03d}", screen_id=screen_id,
-                                 source=source, **draft.model_dump()))
+        case_id = f"TC-{start_index + len(accepted):03d}"
+        titles[title_key] = intents[intent] = case_id
+        accepted.append(enrich(TestCase(id=case_id, screen_id=screen_id, source=source,
+                                        requires_writes=requires_writes(draft, screens), **draft.model_dump()),
+                               screens))
     return accepted, rejected

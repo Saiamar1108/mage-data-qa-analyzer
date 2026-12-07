@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,10 +27,55 @@ class Settings:
     nav_timeout_ms: int
     action_timeout_ms: int
     exec_timeout_s: int
+    test_timeout_s: int = 90
+    viewport: tuple[int, int] = (1280, 800)
+    locale: str = "en-US"
+    timezone: str = "UTC"
 
     @property
     def gemini_configured(self) -> bool:
         return bool(self.gemini_api_key)
+
+    def context_options(self) -> dict:
+        """Browser context settings shared by exploration and test execution, so both see the same layout."""
+        return {"viewport": {"width": self.viewport[0], "height": self.viewport[1]}, "locale": self.locale,
+                "timezone_id": self.timezone, "reduced_motion": "reduce"}
+
+    def browser_env(self) -> dict[str, str]:
+        """The same settings for the generated test suite (it reads them from its environment)."""
+        return {"AUTOTEST_VIEWPORT": f"{self.viewport[0]}x{self.viewport[1]}", "AUTOTEST_LOCALE": self.locale,
+                "AUTOTEST_TIMEZONE": self.timezone, "AUTOTEST_TEST_TIMEOUT_S": str(self.test_timeout_s)}
+
+
+class ConfigError(ValueError):
+    pass
+
+
+_VIEWPORT = re.compile(r"^(\d{3,4})x(\d{3,4})$")
+_LOCALE = re.compile(r"^[a-z]{2,3}(-[A-Z]{2})?$")
+_TZ = re.compile(r"^[A-Za-z_]+(/[A-Za-z_+\-]+){0,2}$")
+
+
+def _browser_settings() -> dict:
+    browser = os.getenv("AUTOTEST_BROWSER", "chromium").strip().lower()
+    if browser != "chromium":
+        raise ConfigError(f"AUTOTEST_BROWSER={browser!r}: only Chromium is supported and tested. Firefox and WebKit "
+                          "are not validated by this prototype's test suite, so they are refused rather than "
+                          "offered untested.")
+    m = _VIEWPORT.match(os.getenv("AUTOTEST_VIEWPORT", "1280x800").strip())
+    if not m or not (320 <= int(m.group(1)) <= 3840 and 320 <= int(m.group(2)) <= 2160):
+        raise ConfigError("AUTOTEST_VIEWPORT must look like 1280x800 (each side 320-3840 / 320-2160).")
+    locale = os.getenv("AUTOTEST_LOCALE", "en-US").strip()
+    if not _LOCALE.match(locale):
+        raise ConfigError("AUTOTEST_LOCALE must look like en-US.")
+    tz = os.getenv("AUTOTEST_TIMEZONE", "UTC").strip()
+    if not _TZ.match(tz):
+        raise ConfigError("AUTOTEST_TIMEZONE must be an IANA name such as UTC or Europe/London.")
+    test_timeout = int(os.getenv("AUTOTEST_TEST_TIMEOUT_S", "90"))
+    if not 5 <= test_timeout <= 1800:
+        raise ConfigError("AUTOTEST_TEST_TIMEOUT_S must be between 5 and 1800.")
+    return {"viewport": (int(m.group(1)), int(m.group(2))), "locale": locale, "timezone": tz,
+            "test_timeout_s": test_timeout}
 
 
 def get_settings() -> Settings:
@@ -43,4 +89,5 @@ def get_settings() -> Settings:
         nav_timeout_ms=int(os.getenv("AUTOTEST_NAV_TIMEOUT_MS", "15000")),
         action_timeout_ms=int(os.getenv("AUTOTEST_ACTION_TIMEOUT_MS", "5000")),
         exec_timeout_s=int(os.getenv("AUTOTEST_EXEC_TIMEOUT_S", "300")),
+        **_browser_settings(),
     )

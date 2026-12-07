@@ -1,0 +1,99 @@
+{
+  "generated_at": "2026-12-07T09:53:19+00:00",
+  "mode": "heuristic",
+  "model": null,
+  "total_seconds": 101.0,
+  "discovery": {
+    "screens": 23,
+    "pages": 18,
+    "states": 5,
+    "page_recall_pct": 94.1,
+    "auth_page_recall_pct": 100.0,
+    "state_recall_pct": 100.0,
+    "missed_pages": [
+      "/search.html?q"
+    ],
+    "missed_states": [],
+    "unexpected_pages": [
+      "/search.html?q&type"
+    ],
+    "unexpected_states": [],
+    "duplicate_fingerprints": 0,
+    "safety_violations": [],
+    "exploration_warnings": [
+      "Discovery de-duplication: 1 alias URLs merged by canonical link, 2 by identical content, 0 pages skipped as further instances of an already-explored template.",
+      "16 links to state-changing, logout or blocked URLs were not followed."
+    ],
+    "seconds": 31.9
+  },
+  "generation": {
+    "cases_accepted": 74,
+    "by_source": {
+      "heuristic": 74
+    },
+    "proposed": {
+      "heuristic": 78
+    },
+    "valid_pct": {
+      "heuristic": 100.0
+    },
+    "rejected_by_source": {},
+    "gemini_rejection_reasons": {},
+    "priority_P": 37,
+    "priority_blank": 37,
+    "categories": {
+      "positive": 22,
+      "state_transition": 8,
+      "empty_input": 10,
+      "invalid_input": 3,
+      "navigation": 19,
+      "boundary": 5,
+      "error_handling": 2,
+      "functional": 3,
+      "negative": 2
+    },
+    "fallback_screens": [],
+    "fallback_reasons": [],
+    "gemini_usage": null,
+    "rejected_examples": [],
+    "repaired_steps": 0,
+    "repaired_examples": []
+  },
+  "locators": {
+    "elements_checked": 309,
+    "unique_on_reload": 309,
+    "accuracy_pct": 100.0,
+    "used_in_cases": 39,
+    "used_unresolved": [],
+    "unresolved": []
+  },
+  "execution": {
+    "repeats": 1,
+    "per_run": [
+      {
+        "total": 74,
+        "passed": 68,
+        "failed": 2,
+        "skipped": 0,
+        "error": 0,
+        "pass_rate": 97.1,
+        "flaky": 0,
+        "stable_pass_rate": 97.1,
+        "seconds": 64.2
+      }
+    ],
+    "outcome_consistency_pct": 100.0,
+    "flaky_cases_any_run": [],
+    "locator_failures_any_run": [],
+    "defects_detected": [
+      "/careers.html",
+      "/forgot.html"
+    ],
+    "defects_expected": [
+      "/careers.html",
+      "/forgot.html"
+    ],
+    "false_failures": [],
+    "skipped": []
+  }
+}

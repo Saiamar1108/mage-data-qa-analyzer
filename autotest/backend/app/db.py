@@ -1,48 +1,17 @@
-"""Tiny SQLite store. JSON columns keep the schema small for the prototype."""
+"""Tiny SQLite store. JSON columns keep the schema small for the prototype; the schema itself is versioned
+in migrations.py."""
 
 from __future__ import annotations
 
 import json
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from .migrations import migrate
 from .models import RunStage, Screen, TestCase, TestResult
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS runs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    url TEXT NOT NULL,
-    stage TEXT NOT NULL,
-    message TEXT NOT NULL DEFAULT '',
-    error TEXT,
-    ai_mode TEXT NOT NULL,
-    max_screens INTEGER NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    summary TEXT
-);
-CREATE TABLE IF NOT EXISTS screens (
-    run_id INTEGER NOT NULL,
-    id TEXT NOT NULL,
-    data TEXT NOT NULL,
-    PRIMARY KEY (run_id, id)
-);
-CREATE TABLE IF NOT EXISTS test_cases (
-    run_id INTEGER NOT NULL,
-    id TEXT NOT NULL,
-    data TEXT NOT NULL,
-    PRIMARY KEY (run_id, id)
-);
-CREATE TABLE IF NOT EXISTS results (
-    run_id INTEGER NOT NULL,
-    test_case_id TEXT NOT NULL,
-    data TEXT NOT NULL,
-    PRIMARY KEY (run_id, test_case_id)
-);
-"""
 
 
 def _now() -> str:
@@ -53,36 +22,39 @@ class Store:
     def __init__(self, path: Path) -> None:
         self.path = path
         self._lock = threading.Lock()
-        with self._conn() as db:
-            db.executescript(_SCHEMA)
-            columns = {r["name"] for r in db.execute("PRAGMA table_info(runs)")}
-            if "session_id" not in columns:  # migration for databases from the first prototype
-                db.execute("ALTER TABLE runs ADD COLUMN session_id TEXT")
+        migrate(path)
 
     def _conn(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
         db.row_factory = sqlite3.Row
         return db
 
-    def fail_interrupted_runs(self) -> int:
-        """Runs left in an active stage by a previous server process can never finish."""
+    def fail_orphaned_runs(self, active_run_ids: set[int], older_than_s: int) -> list[int]:
+        """Runs shown as in progress that no queued/running job will ever finish (for example left by an older
+        version that ran stages in memory). Runs touched in the last ``older_than_s`` seconds are left alone:
+        a run is created a moment before its job is enqueued."""
         active = [RunStage.QUEUED, RunStage.EXPLORING, RunStage.GENERATING, RunStage.BUILDING,
                   RunStage.EXECUTING, RunStage.REPORTING]
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=older_than_s)).isoformat(timespec="seconds")
         with self._lock, self._conn() as db:
-            cur = db.execute(
-                f"UPDATE runs SET stage=?, error=?, updated_at=? WHERE stage IN ({','.join('?' * len(active))})",
-                (RunStage.FAILED.value, "Interrupted by a server restart; start a new run.", _now(),
-                 *[s.value for s in active]),
-            )
-            return cur.rowcount
+            rows = db.execute(f"SELECT id FROM runs WHERE stage IN ({','.join('?' * len(active))}) AND updated_at < ?",
+                              (*[s.value for s in active], cutoff)).fetchall()
+            orphans = [r["id"] for r in rows if r["id"] not in active_run_ids]
+            for run_id in orphans:
+                db.execute("UPDATE runs SET stage=?, error=?, updated_at=? WHERE id=?",
+                           (RunStage.FAILED.value, "Interrupted: no worker is processing this run; start it again.",
+                            _now(), run_id))
+            return orphans
 
     # ---- runs -------------------------------------------------------------
-    def create_run(self, url: str, ai_mode: str, max_screens: int, session_id: str | None = None) -> int:
+    def create_run(self, url: str, ai_mode: str, max_screens: int, session_id: str | None = None,
+                   options: dict[str, Any] | None = None) -> int:
         with self._lock, self._conn() as db:
             cur = db.execute(
-                "INSERT INTO runs (url, stage, ai_mode, max_screens, created_at, updated_at, session_id)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (url, RunStage.QUEUED.value, ai_mode, max_screens, _now(), _now(), session_id),
+                "INSERT INTO runs (url, stage, ai_mode, max_screens, created_at, updated_at, session_id, options)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (url, RunStage.QUEUED.value, ai_mode, max_screens, _now(), _now(), session_id,
+                 json.dumps(options or {})),
             )
             return int(cur.lastrowid)
 
@@ -103,10 +75,14 @@ class Store:
             row = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
         return _run_dict(row) if row else None
 
-    def list_runs(self) -> list[dict[str, Any]]:
+    def list_runs(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._conn() as db:
-            rows = db.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 50").fetchall()
+            rows = db.execute("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [_run_dict(r) for r in rows]
+
+    def ping(self) -> None:
+        with self._conn() as db:
+            db.execute("SELECT 1 FROM runs LIMIT 1").fetchall()
 
     # ---- screens ----------------------------------------------------------
     def save_screens(self, run_id: int, screens: list[Screen]) -> None:
@@ -154,4 +130,27 @@ class Store:
 def _run_dict(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
     data["summary"] = json.loads(data["summary"]) if data.get("summary") else None
+    data["options"] = json.loads(data["options"]) if data.get("options") else {}
     return data
+
+
+class AuditLog:
+    """Append-only record of state-changing API actions (run started, cases edited, execution, login-session
+    changes) and refused requests. ``detail`` holds ids, counts and reasons only, never secrets."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        migrate(path)
+
+    def record(self, action: str, *, target: str | None = None, outcome: str = "ok",
+               detail: dict[str, Any] | None = None, ip: str | None = None, request_id: str | None = None) -> None:
+        with sqlite3.connect(self.path, timeout=30) as db:
+            db.execute("INSERT INTO audit_log (at, action, target, outcome, detail, ip, request_id)"
+                       " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (_now(), action, target, outcome, json.dumps(detail) if detail else None, ip, request_id))
+
+    def list(self, limit: int = 200) -> list[dict[str, Any]]:
+        with sqlite3.connect(self.path, timeout=30) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [{**dict(r), "detail": json.loads(r["detail"]) if r["detail"] else None} for r in rows]

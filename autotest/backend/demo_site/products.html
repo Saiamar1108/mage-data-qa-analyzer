@@ -1,17 +1,29 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Products | DemoShop</title>
-<link rel="stylesheet" href="/style.css"></head>
+<link rel="stylesheet" href="/style.css">
+<link rel="canonical" href="/products.html"></head>
 <body><header><nav aria-label="Main">
 <a href="/index.html">Home</a> <a href="/products.html">Products</a> <a href="/contact.html">Contact</a>
 <a href="/login.html">Sign in</a> <a href="/account.html">Account</a> <a href="/cart.html">Cart</a>
 <a href="/about.html">About</a> <a href="/members.html">Members</a> <a href="/app.html">App</a> <a href="/careers.html">Careers</a> <a href="/logout.html">Log out</a>
 <a href="https://example.com/">Partner site</a>
 </nav></header><main><h1>Products</h1>
+<form action="/search.html" method="get" role="search">
+<label for="q">Search products</label>
+<input id="q" name="q" type="search">
+<input type="hidden" name="type" value="product">
+<button type="submit">Search</button>
+</form>
 <ul class="grid">
 <li><a href="/products/1.html">Blue Mug</a> - $12</li>
 <li><a href="/products/2.html">Red Notebook</a> - $8</li>
-<li><a href="/products/3.html">Green Pen</a> - $3</li>
+<li><a href="/products/green-pen.html">Green Pen</a> - $3 (sold out)</li>
 </ul>
+<form action="/products.html" method="get" aria-label="Filter products">
+<label for="stock">Availability</label>
+<select id="stock" name="stock"><option value="">All products</option><option value="in">In stock only</option></select>
 <label for="sort">Sort by</label>
-<select id="sort" name="sort"><option>Name</option><option>Price</option></select></main>
+<select id="sort" name="sort"><option value="name">Name</option><option value="price">Price</option></select>
+<button type="submit">Apply</button>
+</form></main>
 <footer>DemoShop is a local test fixture for the AutoTest prototype.</footer></body></html>

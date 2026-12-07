@@ -1,15 +1,12 @@
-import importlib
 import time
 
 import pytest
-from fastapi.testclient import TestClient
 
 
 @pytest.fixture()
-def client(data_dir):
-    import app.main as main
-    importlib.reload(main)
-    return TestClient(main.app)
+def client(api):
+    return api[0]
+
 
 
 def _wait(client, run_id, stages, timeout=180):
@@ -55,5 +52,8 @@ def test_full_workflow_through_api(client, demo_url):
     assert "def test_TC_001" in client.get(f"/api/runs/{run['id']}/script").text
     report = client.get(f"/files/runs/{run['id']}/report.html")
     assert report.status_code == 200 and "Edited title" in report.text
+    env = run["summary"]["environment"]  # what the tests really ran with (Phase 6)
+    assert env["browser"] == "chromium" and env["version"] and env["viewport"] == {"width": 1280, "height": 800}
+    assert f"chromium {env['version']}" in report.text and "viewport 1280x800" in report.text
     shot = next(r["screenshot"] for r in run["results"] if r["screenshot"])
     assert client.get(f"/files/runs/{run['id']}/{shot}").status_code == 200

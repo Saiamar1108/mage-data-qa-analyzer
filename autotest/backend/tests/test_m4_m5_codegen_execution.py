@@ -39,7 +39,7 @@ def test_end_to_end_execution_on_demo_site(explored, monkeypatch):
     for c in cases:
         c.status = ReviewStatus.APPROVED
     suite = build_suite(cases, screens, target.origin, out / "tests")
-    results, output = execute(suite, cases, timeout_s=240)
+    results, output = execute(suite, cases, timeout_s=240, origin=target.origin)
     by_id = {r.test_case_id: r for r in results}
     outcomes = {r.outcome for r in results}
     assert "error" not in outcomes, output[-3000:]
@@ -48,12 +48,15 @@ def test_end_to_end_execution_on_demo_site(explored, monkeypatch):
     assert by_title["/careers.html loads without an error"].outcome == "failed"
     assert "404" in by_title["/careers.html loads without an error"].message
     assert by_title["Email rejects a malformed email"].outcome == "passed"
-    assert by_title["Submit Sign in form with valid data"].outcome == "skipped"  # no AUTOTEST_PASSWORD
-    assert all(r.screenshot for r in results if r.outcome != "skipped")
+    # read-only execution: cases that write are reported blocked, never passed
+    add = by_title["'Add to cart' increases 'Cart' by 1"]
+    assert add.outcome == "blocked"
+    assert all(r.screenshot for r in results if r.outcome not in ("skipped", "blocked"))
 
     summary = summarize(screens, cases, results)
     assert summary["total"] == len(cases) and summary["failed"] == 2
-    assert 0 < summary["pass_rate"] < 100
+    assert summary["blocked"] == sum(c.requires_writes for c in cases) > 0
+    assert 0 < summary["pass_rate"] < 100 and summary["pass_rate_all"] < summary["pass_rate"]
     write_html(out / "report.html", {"id": 1, "url": target.url, "ai_mode": "heuristic"}, summary,
                screens, cases, results)
     assert "Screen coverage" in (out / "report.html").read_text()

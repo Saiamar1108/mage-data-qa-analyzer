@@ -2,7 +2,19 @@
 
 from __future__ import annotations
 
+import re
+
 from .models import LocatorSpec
+
+_DIGITS = re.compile(r"\d+")
+
+
+def counter_pattern(name: str) -> str | None:
+    r"""'My Cart (0)' -> '^My Cart \(\d+\)$' so the locator survives the count changing."""
+    if not _DIGITS.search(name or ""):
+        return None
+    pieces = _DIGITS.split(name)
+    return "^" + r"\d+".join(re.escape(p) for p in pieces) + "$"
 
 
 def resolve(page, spec: LocatorSpec):
@@ -10,6 +22,8 @@ def resolve(page, spec: LocatorSpec):
     if spec.strategy == "test_id":
         return page.get_by_test_id(spec.value)
     if spec.strategy == "role":
+        if spec.name_pattern:
+            return page.get_by_role(spec.role, name=re.compile(spec.name_pattern))
         return page.get_by_role(spec.role, name=spec.value, exact=True)
     if spec.strategy == "label":
         return page.get_by_label(spec.value, exact=True)
@@ -23,6 +37,8 @@ def render(spec: LocatorSpec) -> str:
     if spec.strategy == "test_id":
         return f"page.get_by_test_id({spec.value!r})"
     if spec.strategy == "role":
+        if spec.name_pattern:
+            return f"page.get_by_role({spec.role!r}, name=rx({spec.name_pattern!r}))"
         return f"page.get_by_role({spec.role!r}, name={spec.value!r}, exact=True)"
     if spec.strategy == "label":
         return f"page.get_by_label({spec.value!r}, exact=True)"

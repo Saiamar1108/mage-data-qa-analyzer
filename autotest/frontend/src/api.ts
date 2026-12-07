@@ -2,13 +2,14 @@ export type Stage =
   | 'queued' | 'exploring' | 'generating' | 'awaiting_review' | 'building_scripts'
   | 'executing' | 'reporting' | 'completed' | 'failed'
 
-export interface Locator { strategy: string; value: string; role?: string | null }
+export interface Locator { strategy: string; value: string; role?: string | null; name_pattern?: string | null }
 
 export interface Element {
   id: string; kind: string; label: string; input_type?: string | null; locator: Locator
   href?: string | null; target_screen_id?: string | null; required: boolean
   min_length?: number | null; max_length?: number | null; options: string[]
-  destructive: boolean; sensitive: boolean
+  destructive: boolean; sensitive: boolean; disabled?: boolean; writes?: boolean; global_nav?: boolean
+  form_action?: string | null; form_method?: string | null
 }
 
 export interface Screen {
@@ -16,6 +17,9 @@ export interface Screen {
   name: string; purpose: string; screenshot?: string | null; headings: string[]
   elements: Element[]; error?: string | null
   kind: 'page' | 'state'; parent_id?: string | null; entry: string[]; trigger_label: string
+  template?: string; canonical?: string | null
+  setup?: { screen_id: string; element_id: string }[]
+  via?: { form_action: string; value: string; kind: 'results' | 'no-results'; field_label?: string } | null
 }
 
 export interface Step {
@@ -28,19 +32,33 @@ export type Review = 'pending' | 'approved' | 'rejected'
 export interface TestCase {
   id: string; screen_id: string; title: string; category: string; priority: 'P' | ''
   steps: Step[]; expected_result: string; status: Review; source: string
+  functionality?: string; preconditions?: string[]; evidence?: string; test_data?: string[]
+  requires_writes?: boolean
+  objective?: string; severity?: Severity | ''
+  /** Computed by the backend from the validated steps: what a pass of this case proves. */
+  verification_level?: Level | ''; verifies?: string[]; trace?: string[]
 }
+export type Level = 'presence' | 'state' | 'interaction' | 'navigation' | 'outcome'
+export type Severity = 'critical' | 'major' | 'minor' | 'trivial'
+
+export type Outcome = 'passed' | 'failed' | 'skipped' | 'error' | 'blocked'
+export interface LogEvent { category: string; message: string; count: number; detail?: string }
 
 export interface Result {
-  test_case_id: string; outcome: 'passed' | 'failed' | 'skipped' | 'error'; duration_s: number
+  test_case_id: string; outcome: Outcome; duration_s: number
   message: string; screenshot?: string | null; console: string[]; page_errors: string[]
   trace?: string | null; attempts: number; flaky: boolean
   history: { attempt: number; outcome: string; message: string; screenshot?: string | null; trace?: string | null }[]
+  failure_kind?: string; log_events?: LogEvent[]; log_summary?: Record<string, number>; script_line?: number | null
 }
 
 export interface Coverage {
   screen_id: string; screen: string; path: string; error?: string | null; tests: number
-  mandatory: number; passed: number; failed: number; skipped: number
+  mandatory: number; passed: number; failed: number; skipped: number; blocked?: number; kind?: string
 }
+
+export interface Bucket { tests: number; mandatory: number; passed: number; failed: number; blocked: number; skipped: number }
+export interface Duplicate { screen_id: string; title: string; duplicate_of: string; reason: string }
 
 export interface Summary {
   total?: number; passed?: number; failed?: number; skipped?: number; error?: number
@@ -48,11 +66,21 @@ export interface Summary {
   coverage?: Coverage[]; generation_warnings?: string[]; exploration_warnings?: string[]
   flaky?: number; retried?: number; stable_pass_rate?: number
   generation_stats?: GenerationStats
+  blocked?: number; verified?: number; pass_rate_all?: number; mode?: string; write_scope?: string[]
+  generated_cases?: number; mandatory_total?: number; mandatory_passed?: number; mandatory_blocked?: number
+  duration_s?: number; functional_coverage?: Record<string, Bucket>; scenario_distribution?: Record<string, number>
+  positive_negative?: { positive: number; negative: number }
+  duplicates?: { removed: number; by_source: Record<string, number>; examples: Duplicate[] }
+  unverified_actions?: { blocked_writes: number; rejected_at_generation: number }
+  failure_kinds?: Record<string, number>; log_totals?: Record<string, number>
+  stability?: { executions: number; cases_compared: number; consistent_pct: number | null }
+  verification_levels?: Record<Level, { tests: number; passed: number }>
 }
 
 export interface GenerationStats {
   proposed?: Record<string, number>; accepted?: Record<string, number>; rejected?: number
-  valid_pct?: Record<string, number>; fallback_screens?: string[]
+  valid_pct?: Record<string, number>; fallback_screens?: string[]; duplicates_removed?: number
+  unverified_rejected?: number
   gemini?: { calls: number; retries: number; failures: number; prompt_tokens: number; output_tokens: number
     latency_s: number; cost?: { usd: number | null; note?: string } } | null
 }
@@ -66,31 +94,59 @@ export interface AuthSession {
 export interface Run {
   id: number; url: string; stage: Stage; message: string; error?: string | null; ai_mode: string
   max_screens: number; created_at: string; updated_at: string; busy?: boolean; summary?: Summary | null
-  session_id?: string | null
+  session_id?: string | null; options?: { write_scope?: string[]; seed_paths?: string[] }
+  /** The run's queued or running stage, from the persistent job queue (null when idle). */
+  job?: { id: number; kind: 'discover' | 'execute'; state: 'queued' | 'running'; position?: number | null
+    cancel_requested?: number; started_at?: string | null } | null
 }
 
 export interface RunDetail extends Run { screens: Screen[]; test_cases: TestCase[]; results: Result[] }
 
-export interface Health { ok: boolean; gemini_configured: boolean; gemini_model: string; max_screens: number }
+/** Deployment settings (signed-in users only). */
+export interface Health { gemini_configured: boolean; gemini_model: string; max_screens: number }
+
+export function errorMessage(status: number, text: string): string {
+  let body: unknown = null
+  try { body = text ? JSON.parse(text) : null } catch { return `HTTP ${status}: ${text.slice(0, 200) || 'no response body'}` }
+  // Current format: {"error": {"code", "message", "details"?: {"issues"?: [...], "fields"?: [...]}, "request_id"}}
+  const err = (body as { error?: { message?: string; details?: { issues?: string[]; fields?: { field: string; message: string }[] } } } | null)?.error
+  if (err && typeof err === 'object') {
+    if (err.details?.issues?.length) return err.details.issues.join('\n')
+    if (err.details?.fields?.length) return err.details.fields.map((f) => `${f.field}: ${f.message}`).join('\n')
+    if (err.message) return err.message
+  }
+  const detail = (body as { detail?: unknown } | null)?.detail  // older backends
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) {  // FastAPI request validation errors
+    return detail.map((d: { loc?: unknown[]; msg?: string }) => `${(d.loc ?? []).slice(1).join('.')}: ${d.msg}`).join('\n')
+  }
+  if (detail && typeof detail === 'object' && 'issues' in detail) return (detail as { issues: string[] }).issues.join('\n')
+  return `HTTP ${status}: ${JSON.stringify(detail ?? body)}`
+}
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...init })
-  const text = await res.text()
-  const body = text ? JSON.parse(text) : null
-  if (!res.ok) {
-    const detail = body?.detail
-    const msg = typeof detail === 'string' ? detail
-      : detail?.issues ? detail.issues.join('\n') : JSON.stringify(detail ?? body)
-    throw new Error(msg)
+  let res: Response
+  try {
+    res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...init })
+  } catch {
+    throw new Error('Backend not reachable. Is it running on :8000?')
   }
-  return body as T
+  const text = await res.text()
+  if (!res.ok) throw new Error(errorMessage(res.status, text))
+  try { return (text ? JSON.parse(text) : null) as T } catch { throw new Error('Backend returned an invalid response.') }
+}
+
+async function plain(path: string): Promise<string> {
+  const res = await fetch(path)
+  return res.ok ? res.text() : ''
 }
 
 export const api = {
-  health: () => req<Health>('/api/health'),
+  health: () => req<Health>('/api/config'),
   runs: () => req<Run[]>('/api/runs'),
   run: (id: number) => req<RunDetail>(`/api/runs/${id}`),
-  create: (body: { url: string; authorized: boolean; ai_mode: string; max_screens: number; session_id?: string }) =>
+  create: (body: { url: string; authorized: boolean; ai_mode: string; max_screens: number; session_id?: string
+    write_scope?: string[]; seed_paths?: string[] }) =>
     req<Run>('/api/runs', { method: 'POST', body: JSON.stringify(body) }),
   updateCase: (runId: number, caseId: string, body: Partial<TestCase>) =>
     req<TestCase>(`/api/runs/${runId}/test-cases/${caseId}`, { method: 'PATCH', body: JSON.stringify(body) }),
@@ -99,14 +155,15 @@ export const api = {
       method: 'POST', body: JSON.stringify({ status, ids: ids ?? null }),
     }),
   execute: (runId: number) => req<Run>(`/api/runs/${runId}/execute`, { method: 'POST' }),
+  cancel: (runId: number) => req<{ outcome: 'cancelled' | 'cancelling'; run: Run }>(`/api/runs/${runId}/cancel`, { method: 'POST' }),
   sessions: () => req<AuthSession[]>('/api/sessions'),
   startSession: (body: { name: string; login_url: string; authorized: boolean }) =>
     req<AuthSession>('/api/sessions', { method: 'POST', body: JSON.stringify(body) }),
   saveSession: (id: string) => req<{ ok: boolean }>(`/api/sessions/${id}/save`, { method: 'POST' }),
   cancelSession: (id: string) => req<{ ok: boolean }>(`/api/sessions/${id}/cancel`, { method: 'POST' }),
   deleteSession: (id: string) => req<{ ok: boolean }>(`/api/sessions/${id}`, { method: 'DELETE' }),
-  script: async (runId: number) => (await fetch(`/api/runs/${runId}/script`)).text(),
-  log: async (runId: number) => (await fetch(`/api/runs/${runId}/log`)).text(),
+  script: (runId: number) => plain(`/api/runs/${runId}/script`),
+  log: (runId: number) => plain(`/api/runs/${runId}/log`),
 }
 
 export const fileUrl = (runId: number, rel: string) => `/files/runs/${runId}/${rel}`

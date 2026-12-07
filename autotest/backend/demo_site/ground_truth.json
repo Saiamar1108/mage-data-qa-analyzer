@@ -1,7 +1,8 @@
 {
   "_comment": "Known structure of the DemoShop fixture, used by benchmark.py. Keys are explorer screen_key() values.",
   "public_pages": ["/", "/products.html", "/contact.html", "/login.html", "/account.html", "/cart.html",
-                   "/about.html", "/app.html", "/app.html#/reports", "/app.html#/help", "/products/{id}",
+                   "/about.html", "/app.html", "/app.html#/reports", "/app.html#/help", "/products/{id}", "/products/green-pen.html",
+                   "/search.html?q&type", "/products.html?sort&stock",
                    "/careers.html", "/forgot.html"],
   "auth_pages": ["/members.html", "/members/orders.html"],
   "states": ["Billing", "Notifications", "View membership card", "Order actions", "Size guide"],

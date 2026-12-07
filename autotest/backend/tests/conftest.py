@@ -1,3 +1,4 @@
+import os
 import socket
 import subprocess
 import sys
@@ -10,6 +11,8 @@ BACKEND = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND))
 
 DEMO_DIR = BACKEND / "demo_site"
+# FastAPI's TestClient sends "Host: testserver"; the API only answers allowlisted host names (DNS rebinding).
+os.environ.setdefault("AUTOTEST_ALLOWED_HOSTS", "localhost,127.0.0.1,::1,testserver")
 
 
 def _free_port() -> int:
@@ -20,10 +23,10 @@ def _free_port() -> int:
 
 @pytest.fixture(scope="session")
 def demo_url():
-    """Serve the local DemoShop fixture on a random loopback port."""
+    """Serve the local DemoShop fixture (static pages + server-side cart) on a random loopback port."""
     port = _free_port()
     proc = subprocess.Popen(
-        [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1", "--directory", str(DEMO_DIR)],
+        [sys.executable, str(BACKEND / "demo_server.py"), str(port)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     for _ in range(50):
@@ -41,3 +44,18 @@ def demo_url():
 def data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTOTEST_DATA_DIR", str(tmp_path))
     return tmp_path
+
+
+
+@pytest.fixture()
+def api(data_dir):
+    """A fresh API app on an empty data dir, with its embedded worker running.
+    Yields (TestClient, the reloaded app.main module); the worker is stopped afterwards."""
+    import importlib
+
+    from fastapi.testclient import TestClient
+
+    import app.main as main
+    importlib.reload(main)
+    with TestClient(main.app) as client:  # runs the lifespan: starts and stops the embedded worker
+        yield client, main

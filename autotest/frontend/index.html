@@ -3,8 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="theme-color" content="#122045" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AutoTest - AI website testing prototype</title>
+    <meta name="description" content="AutoTest explores a website, proposes grounded test cases and runs them with Playwright." />
+    <title>AutoTest · Mage Data</title>
+    <script>
+      // Apply the saved or system theme before first paint (no light flash in dark mode).
+      try {
+        var t = localStorage.getItem('autotest-theme')
+        if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+        document.documentElement.dataset.theme = t
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>
