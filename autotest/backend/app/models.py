@@ -20,7 +20,7 @@ class LocatorSpec(BaseModel):
 
 class Element(BaseModel):
     id: str  # e.g. "S02-E05"
-    kind: Literal["link", "button", "input", "textarea", "select", "checkbox", "radio"]
+    kind: Literal["link", "button", "input", "textarea", "select", "checkbox", "radio", "slider"]
     label: str = ""  # human-readable accessible name
     input_type: str | None = None
     locator: LocatorSpec
@@ -70,10 +70,24 @@ class Screen(BaseModel):
     setup: list[dict] = Field(default_factory=list)
     # Reached by a GET form (e.g. search): {"form_action": "/search", "field_label": "Search", "value": "grey jacket"}
     via: dict | None = None
+    # Full-coverage exploration: how the state was reached from its parent and what visibly changed.
+    # trigger_action: click (default) | select (option label) | press (key) | fill (value, then blur).
+    trigger_action: Literal["click", "select", "press", "fill"] = "click"
+    trigger_value: str | None = None
+    texts: list[str] = Field(default_factory=list)  # visible text fragments (full coverage only)
+    appeared: list[str] = Field(default_factory=list)  # text shown after the trigger and not before
+    disappeared: list[str] = Field(default_factory=list)  # text shown before the trigger and gone after
+    value_changes: dict[str, str] = Field(default_factory=dict)  # this state's element id -> new field value
+    # [first, second]: after the trigger, `first` is shown before `second`; before it, the other way round
+    # (a sort that only reorders items shows nothing new and hides nothing).
+    order: list[list[str]] = Field(default_factory=list)
+    # Test-environment write mode: a create -> edit -> delete lifecycle AutoTest performed with its own
+    # autotest-xxxxxxxx record on this screen's form, and what it observed (see app/lifecycle.py).
+    lifecycle: dict | None = None
 
 
 StepAction = Literal[
-    "goto", "click", "fill", "select", "check", "reload",
+    "goto", "click", "fill", "select", "check", "reload", "press", "blur",
     "expect_visible", "expect_hidden", "expect_text", "expect_url", "expect_invalid", "expect_valid",
     "expect_enabled", "expect_disabled", "expect_value",
     # Verification of state changes, relative to the element's text when the case opened its screen:
@@ -83,6 +97,12 @@ StepAction = Literal[
     # The element exposes a non-empty accessible name (only meaningful for elements located without their name).
     "expect_accessible_name",
     "expect_no_text",
+    # value is shown before `other` on the page (e.g. after choosing a sort order).
+    "expect_order",
+    # Test-environment write mode: one observed stage (value: create | edit | delete) of the lifecycle recorded
+    # on screen_id. The stage creates/changes/deletes only AutoTest's own autotest-xxxxxxxx record and checks
+    # the list page afterwards.
+    "lifecycle",
 ]
 
 
@@ -96,6 +116,7 @@ class TestStep(BaseModel):
     screen_id: str | None = None
     value: str | None = None  # literal, non-sensitive input or expected text
     secret_env: str | None = None  # env var name for credentials (never a literal)
+    other: str | None = None  # expect_order: the text that must come after `value`
 
 
 Category = Literal[
@@ -132,7 +153,7 @@ class TestCase(TestCaseDraft):
     id: str  # e.g. "TC-007"
     screen_id: str
     status: ReviewStatus = ReviewStatus.PENDING
-    source: Literal["gemini", "heuristic", "manual"] = "heuristic"
+    source: Literal["gemini", "heuristic", "manual", "connection", "lifecycle"] = "heuristic"  # connection: saved details
     issues: list[str] = Field(default_factory=list)
     requires_writes: bool = False  # performs a server write: runs only in approved write mode
     # Computed from the validated steps (see quality.py), never supplied by the AI:

@@ -36,8 +36,8 @@ from .egress import EgressProxy, summarize_blocked
 from .models import Element, LocatorSpec, Screen
 from .safety import (
     BOT_CHALLENGE_JS, in_write_scope, is_bot_challenge, is_destructive_text, is_hard_blocked_url,
-    is_sensitive_input, is_soft_write_text, is_state_changing_url, may_visit_link, redact, same_origin,
-    write_route_handler,
+    is_sensitive_input, is_soft_write_text, is_state_changing_url, is_telemetry_url, may_visit_link, redact,
+    SAFE_METHODS, TELEMETRY_PATTERN, request_decision, same_origin, write_route_handler,
 )
 
 log = logging.getLogger(__name__)
@@ -52,24 +52,40 @@ NO_RESULTS_TERM = "zzqx-no-match-4821"
 MAX_FILTER_SELECTS = 2  # filter/sort selects expanded per form
 MAX_FILTER_OPTIONS = 2  # options tried per select (besides the one already selected)
 DEFAULT_TIME_BUDGET_S = 240
+# "full" coverage: explore every page first, then probe every safe control (buttons, checkboxes, options,
+# slider keys, field input) and record what visibly changed. Standard runs keep the limits above.
+FULL_LIMITS = {"max_elements": 400, "max_triggers": 60, "max_depth": 5, "small_template_group": 6,
+               "per_large_template": 2, "max_select_options": 8, "filter_selects": 6, "filter_options": 6,
+               "state_share": 0.5}
+MAX_EFFECT_TEXTS = 5
+_VOLATILE_TEXT = re.compile(r"(?i)\b(ago|just now|seconds?|minutes?|hours?)\b|\d{1,2}:\d{2}")
+_KEYS = ("End", "Home")
+SPECIAL_CHARS = "!@#$%^&*"
 # Same defaults as the generated test suite (config.Settings.context_options overrides both together).
 DEFAULT_CONTEXT = {"viewport": {"width": 1280, "height": 800}, "locale": "en-US", "timezone_id": "UTC",
                    "reduced_motion": "reduce"}
 _SIMPLE_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+_SAFE_ATTR = re.compile(r"^[\w .:/-]{1,60}$")
+stable_attr = locators.stable_attr
 _NUMERIC_SEGMENT = re.compile(r"^\d+(\.[a-z0-9]+)?$", re.I)
 _ROUTE_FRAGMENT = re.compile(r"^#!?/")
 _WORD = re.compile(r"[A-Za-z]{4,}")
 
 # Returns interactive elements inside `root` (an open modal dialog if any, else the document).
 _EXTRACT_JS = """
-(modalOnly) => {
+(opts) => {
+  const modalOnly = opts.modalOnly, full = opts.full;
   const dialogs = Array.from(document.querySelectorAll('dialog[open], [role="dialog"], [aria-modal="true"]'))
     .filter(d => d.getClientRects().length && getComputedStyle(d).visibility !== 'hidden');
   const root = modalOnly && dialogs.length ? dialogs[dialogs.length - 1] : document;
   const abs = (u) => { try { return new URL(u, location.href).href; } catch (e) { return null; } };
   const out = [];
-  const nodes = root.querySelectorAll('a[href], button, input, select, textarea, [role="button"], [role="tab"], [role="menuitem"]');
+  const sel = 'a[href], button, input, select, textarea, [role="button"], [role="tab"], [role="menuitem"]'
+    + (full ? ', [role="slider"], a:not([href])' : '');
+  const nodes = root.querySelectorAll(sel);
   for (const el of nodes) {
+    if (el.tagName === 'A' && !el.hasAttribute('href') && el.getAttribute('role') !== 'button'
+        && getComputedStyle(el).cursor !== 'pointer') continue;  // an anchor with no href that is not clickable
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (el.tagName === 'INPUT' && type === 'hidden') continue;
     const rects = el.getClientRects();
@@ -80,8 +96,11 @@ _EXTRACT_JS = """
     out.push({
       tag: el.tagName.toLowerCase(), type, roleAttr: el.getAttribute('role') || '',
       text: (el.innerText || (['submit','button','reset'].includes(type) ? el.value : '') || '').trim().replace(/\\s+/g, ' ').slice(0, 80),
+      firstLine: ((el.innerText || '').trim().split('\\n')[0] || '').trim().slice(0, 80),
       ariaLabel: el.getAttribute('aria-label') || '', placeholder: el.getAttribute('placeholder') || '',
       id: el.id || '', name: el.getAttribute('name') || '', testId: el.getAttribute('data-testid') || '',
+      dataTest: el.getAttribute('data-test') || el.getAttribute('data-cy') || el.getAttribute('data-qa') || '',
+      dataAttr: el.hasAttribute('data-test') ? 'data-test' : (el.hasAttribute('data-cy') ? 'data-cy' : 'data-qa'),
       label: labels[0] || '', href: el.tagName === 'A' ? el.href : null,
       inPageHref: rawHref === '#' || rawHref.startsWith('javascript:'),
       isSubmit: (el.tagName === 'BUTTON' || el.tagName === 'INPUT') && el.type === 'submit' && !!form,
@@ -93,6 +112,10 @@ _EXTRACT_JS = """
       minValue: el.tagName === 'INPUT' && el.min !== '' && !isNaN(Number(el.min)) ? Number(el.min) : null,
       maxValue: el.tagName === 'INPUT' && el.max !== '' && !isNaN(Number(el.max)) ? Number(el.max) : null,
       options: el.tagName === 'SELECT' ? Array.from(el.options).map(o => o.text.trim()) : [],
+      noHref: el.tagName === 'A' && !el.hasAttribute('href'),
+      value: (['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) && type !== 'password')
+        ? (el.tagName === 'SELECT' ? (el.selectedOptions[0] ? el.selectedOptions[0].text.trim() : '') : el.value)
+        : (el.getAttribute('role') === 'slider' ? (el.getAttribute('aria-valuenow') || '') : null),
     });
   }
   // GET forms expanded into result URLs: search boxes (one text field) and filter forms (selects only)
@@ -174,7 +197,9 @@ def _template_parent(url: str) -> str | None:
 # ---- element extraction ------------------------------------------------------------
 def _kind(c: dict) -> str | None:
     tag, typ, role = c["tag"], c["type"], c["roleAttr"]
-    if role in ("tab", "menuitem", "button"):
+    if role == "slider":
+        return "slider"
+    if role in ("tab", "menuitem", "button") or c.get("noHref"):
         return "button"
     if tag == "a":
         return "link"
@@ -196,20 +221,33 @@ def _kind(c: dict) -> str | None:
 def _candidates(c: dict, kind: str) -> list[LocatorSpec]:
     name = c["ariaLabel"] or c["text"]
     role = c["roleAttr"] if c["roleAttr"] in ("tab", "menuitem") else kind
+    no_role = c.get("noHref") and c["roleAttr"] != "button"  # <a> without href has no link/button role
     out: list[LocatorSpec] = []
-    if c["testId"]:
+    if c["testId"] and stable_attr(c["testId"]):
         out.append(LocatorSpec(strategy="test_id", value=c["testId"]))
-    if kind in ("link", "button") and name:
+    if c.get("dataTest") and _SAFE_ATTR.match(c["dataTest"]) and stable_attr(c["dataTest"]):
+        out.append(LocatorSpec(strategy="css", value=f'[{c["dataAttr"]}="{c["dataTest"]}"]'))
+    if kind == "slider" and name:
+        out.append(LocatorSpec(strategy="role", role="slider", value=name))
+    if kind in ("link", "button") and name and not no_role:
         # counters such as "Cart (0)" change after an action: match any number
         out.append(LocatorSpec(strategy="role", role=role, value=name, name_pattern=locators.counter_pattern(name)))
+        first = c.get("firstLine") or ""
+        if kind == "link" and not c["ariaLabel"] and first and first != name and len(first) >= 3:
+            # Cards: the accessible name also holds image alt text and nested buttons ("Compare"), so it
+            # differs from the visible text. Anchor on the first visible line (the product name) instead.
+            out.append(LocatorSpec(strategy="role", role="link", value=first,
+                                   name_pattern="^" + re.escape(first) + r"(\s|$)"))
     if kind not in ("link", "button") and (c["label"] or c["ariaLabel"]):
         out.append(LocatorSpec(strategy="label", value=c["label"] or c["ariaLabel"]))
     if c["placeholder"]:
         out.append(LocatorSpec(strategy="placeholder", value=c["placeholder"]))
-    if c["id"] and _SIMPLE_ID.match(c["id"]):
+    if c["id"] and _SIMPLE_ID.match(c["id"]) and stable_attr(c["id"]):
         out.append(LocatorSpec(strategy="css", value=f"#{c['id']}"))
     if c["name"] and _SIMPLE_ID.match(c["name"]):
         out.append(LocatorSpec(strategy="css", value=f'{c["tag"]}[name="{c["name"]}"]'))
+    if no_role and c["text"] and _SAFE_ATTR.match(c["text"]):
+        out.append(LocatorSpec(strategy="css", value=f'a:not([href]):text-is("{c["text"]}")'))
     return out
 
 
@@ -236,8 +274,9 @@ class _Extracted:
         return hashlib.sha1("|".join(sorted(parts)).encode()).hexdigest()[:12]
 
 
-def _extract(page, screen_id: str, modal_only: bool = False) -> _Extracted:
-    data = page.evaluate(_EXTRACT_JS, modal_only)
+def _extract(page, screen_id: str, modal_only: bool = False, max_elements: int = MAX_ELEMENTS_PER_SCREEN,
+             full: bool = False) -> _Extracted:
+    data = page.evaluate(_EXTRACT_JS, {"modalOnly": modal_only, "full": full})
     elements: list[Element] = []
     raw: dict[str, dict] = {}
     for c in data["items"]:
@@ -274,9 +313,107 @@ def _extract(page, screen_id: str, modal_only: bool = False) -> _Extracted:
         )
         elements.append(el)
         raw[el.id] = c
-        if len(elements) >= MAX_ELEMENTS_PER_SCREEN:
+        if len(elements) >= max_elements:
             break
     return _Extracted(elements, raw, data)
+
+
+_LOADING_GONE_JS = """() => ![...document.querySelectorAll(
+  '[aria-busy=true], [class*=skeleton], [class*=shimmer], [class*=placeholder], [class*=spinner], [class*=loading]')]
+  .some(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0
+               && getComputedStyle(e).visibility !== 'hidden'; })"""
+
+_SETTLE_JS = """(o) => new Promise(resolve => {
+  let timer = null, done = false;
+  const finish = () => { if (!done) { done = true; observer.disconnect(); resolve(true); } };
+  const observer = new MutationObserver(muts => {
+    // elements added or removed (a grid, results); text-only updates such as clocks and live counters are ignored
+    const el = n => n.nodeType === 1;
+    if (muts.some(m => [...m.addedNodes].some(el) || [...m.removedNodes].some(el))) {
+      clearTimeout(timer); timer = setTimeout(finish, o.quiet);
+    }
+  });
+  observer.observe(document.documentElement, {subtree: true, childList: true});
+  timer = setTimeout(finish, o.quiet);
+  setTimeout(finish, o.max);
+})"""
+
+
+_TEXTS_JS = """() => {
+  const out = [], seen = new Set();
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode() && out.length < 1500) {
+    const node = walker.currentNode;
+    const t = node.textContent.replace(/\\s+/g, ' ').trim();
+    if (t.length < 2 || t.length > 80 || seen.has(t)) continue;
+    const el = node.parentElement;
+    if (!el || !el.getClientRects().length || ['SCRIPT', 'STYLE', 'OPTION', 'NOSCRIPT'].includes(el.tagName)) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0) continue;
+    seen.add(t);
+    out.push(t);
+  }
+  return out;
+}"""
+
+
+def invalid_sample(el: Element) -> str | None:
+    """A value the field's own hints say is wrong (email, phone, date, number, postcode), or None."""
+    hint = f"{el.label} {el.input_type or ''} {el.locator.value}".casefold()
+    if (el.input_type or "") == "email" or "email" in hint or "e-mail" in hint:
+        return "not-an-email"
+    if (el.input_type or "") == "tel" or re.search(r"phone|mobile|tel\b", hint):
+        return "abc"
+    if (el.input_type or "") == "date" or re.search(r"date|birth|dob|yyyy", hint):
+        return "31-31-1999"
+    if re.search(r"post.?code|zip", hint):
+        return "!!"
+    if (el.input_type or "") == "number" or re.search(r"quantity|qty|number", hint):
+        return "-1"
+    if el.max_length:
+        return "x" * (el.max_length + 1)
+    return None
+
+
+def order_change(before: list[str], after: list[str], noise: set[str]) -> list[list[str]]:
+    """[[first, second]] when the action reversed two items: `second` came before `first` and now comes
+    after it (a sort). Only texts that occur exactly once on both pages, are not part of other text and do
+    not change on their own are used. Empty when nothing was reordered."""
+    def usable(texts: list[str]) -> dict[str, int]:
+        blob = "\n".join(texts).casefold()
+        return {t: i for i, t in enumerate(texts)
+                if len(t) >= 3 and re.search(r"[A-Za-z]", t) and t not in noise and not _VOLATILE_TEXT.search(t)
+                and blob.count(t.casefold()) == 1}
+
+    was, now = usable(before), usable(after)
+    common = sorted(set(was) & set(now), key=now.get)
+    for i, first in enumerate(common):  # earliest item that moved ahead of something
+        for second in common[i + 1:]:
+            if was[second] < was[first]:
+                return [[first, second]]
+    return []
+
+
+def value_changes(page_ex: "_Extracted", state_ex: "_Extracted", probed: Element | None = None) -> dict[str, str]:
+    """Fields whose value the page changed (e.g. a quantity stepper), keyed by the state's element id.
+    The probed control itself is excluded: "I typed X and the field holds X" verifies nothing. Password
+    fields never carry values."""
+    def ident(e: Element) -> tuple:
+        return e.kind, e.label, e.locator.value
+
+    skip = ident(probed) if probed else None
+
+    before = {ident(e): page_ex.raw[e.id].get("value") for e in page_ex.elements}
+    out = {}
+    for e in state_ex.elements:
+        now = state_ex.raw[e.id].get("value")
+        was = before.get(ident(e))
+        if ident(e) == skip:
+            continue
+        if e.kind in ("input", "textarea", "select", "slider") and not e.sensitive and now is not None \
+                and was is not None and now != was and len(now) <= 80:
+            out[e.id] = now
+    return out
 
 
 def _is_trigger(el: Element, c: dict) -> bool:
@@ -353,8 +490,14 @@ def explore(
     write_scope: list[str] | None = None,
     seed_paths: list[str] | None = None,
     context_options: dict[str, Any] | None = None,
+    coverage: str = "standard",
+    write_mode: str = "read_only",
 ) -> list[Screen]:
     out_dir.mkdir(parents=True, exist_ok=True)
+    full = coverage == "full"
+    max_elements = FULL_LIMITS["max_elements"] if full else MAX_ELEMENTS_PER_SCREEN
+    max_triggers = FULL_LIMITS["max_triggers"] if full else MAX_TRIGGERS_PER_PAGE
+    max_depth = FULL_LIMITS["max_depth"] if full else MAX_DEPTH
     report = progress or (lambda _m: None)
     warn = warnings if warnings is not None else []
     screens: list[Screen] = []
@@ -374,10 +517,18 @@ def explore(
             queue.append((normalize_url(url), 1, None))
     login_key = screen_key(login_url) if login_url else None
     deadline = time.monotonic() + time_budget_s
-    stats = {"template_skipped": 0, "canonical_merged": 0, "fingerprint_merged": 0, "unsafe_links_skipped": 0}
+    stats = {"template_skipped": 0, "canonical_merged": 0, "fingerprint_merged": 0, "unsafe_links_skipped": 0,
+             "write_probes": 0, "probes": 0, "probes_without_effect": 0, "site_wide_skipped": 0}
     challenged = False
+    probe_queue: deque[tuple[Screen, _Extracted, int]] = deque()  # full coverage: pages first, probes after
+    tried_triggers: set[tuple] = set()  # site-wide controls (chat, menus, filters) are probed once
+    template_links: dict[str, set[str]] = {}  # template parent -> distinct URLs seen in links
+    blocked_writes: list[str] = []  # writes the read-only guard aborted (a probe that tries one is a write)
 
     def enqueue(url: str, depth: int, key: str | None = None, via: dict | None = None) -> None:
+        parent = _template_parent(url)
+        if parent and not via:
+            template_links.setdefault(parent, set()).add(screen_key(url))
         key = key or screen_key(url)
         if same_origin(url, origin) and key not in queued_keys:
             queued_keys.add(key)
@@ -394,21 +545,93 @@ def explore(
     egress = EgressProxy.for_origin(origin)
     with egress, sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True, proxy=egress.playwright_proxy())
-        context = browser.new_context(**(context_options or DEFAULT_CONTEXT), storage_state=storage_state)
-        context.route("**/*", write_route_handler(origin, []))  # exploration itself is always read-only
-        context.on("page", lambda p: p.close() if len(context.pages) > 1 else None)  # no popups
-        page = context.new_page()
-        page.on("dialog", lambda d: d.dismiss())  # confirm()/alert(): always cancel
-        page.set_default_timeout(nav_timeout_ms)
+        read_only = write_route_handler(origin, [])  # exploration itself is always read-only
+        inflight: set = set()  # fetch/XHR requests not finished yet (full coverage waits for them)
+        last_net = [time.monotonic()]
+
+        def guard(route) -> None:
+            req = route.request
+            if req.method.upper() not in SAFE_METHODS and not is_telemetry_url(req.url) \
+                    and request_decision(req.method, req.url, req.resource_type, origin, []):
+                blocked_writes.append(f"{req.method} {urlsplit(req.url).path}")
+            read_only(route)
+
+        def net_start(req) -> None:
+            if req.resource_type in ("fetch", "xhr"):
+                inflight.add(req)
+                last_net[0] = time.monotonic()
+
+        def net_end(req) -> None:
+            if req in inflight:
+                inflight.discard(req)
+                last_net[0] = time.monotonic()
+
+        def new_page():
+            ctx = browser.new_context(**(context_options or DEFAULT_CONTEXT), storage_state=storage_state)
+            ctx.route("**/*", guard)
+            ctx.on("page", lambda p: p.close() if len(ctx.pages) > 1 else None)  # no popups
+            ctx.on("request", net_start)
+            ctx.on("requestfinished", net_end)
+            ctx.on("requestfailed", net_end)
+            pg = ctx.new_page()
+            pg.on("dialog", lambda d: d.dismiss())  # confirm()/alert(): always cancel
+            pg.set_default_timeout(nav_timeout_ms)
+            return ctx, pg
+
+        context, page = new_page()
+
+        def fresh() -> None:
+            """Full coverage: a new browser context (same session) for every page and probe, so state that
+            one probe leaves in local storage (an opened panel, a chosen language) does not leak into the
+            next page or probe."""
+            nonlocal context, page
+            if not full:
+                return
+            try:
+                context.close()
+            except PlaywrightError:
+                pass
+            inflight.clear()
+            context, page = new_page()
+
+        def wait_network_quiet(quiet_ms: int = 500, max_ms: int = 10000) -> None:
+            """Until no fetch/XHR has been in flight for `quiet_ms` (bounded: polling feeds never go quiet)."""
+            end = time.monotonic() + max_ms / 1000
+            while time.monotonic() < end:
+                if not inflight and time.monotonic() - last_net[0] >= quiet_ms / 1000:
+                    return
+                page.wait_for_timeout(100)
 
         def load(url: str, pg=None):
             pg = pg or page
             response = pg.goto(url, wait_until="domcontentloaded")
+            if full:  # live feeds keep the network busy: wait for API answers, then for the content to settle
+                try:
+                    pg.wait_for_load_state("load", timeout=10000)  # scripts ran: the app has started its requests
+                except PlaywrightError:
+                    pass
+                if pg is page:
+                    last_net[0] = time.monotonic()  # quiet is measured from now, not from an earlier page
+                    wait_network_quiet(quiet_ms=600)
+                try:  # skeleton placeholders / spinners still shown: the data is not on the page yet
+                    pg.wait_for_function(_LOADING_GONE_JS, timeout=6000, polling=200)
+                except PlaywrightError:
+                    pass
+                settle_dom(pg, quiet_ms=500, max_ms=8000)
+                return response
             try:
                 pg.wait_for_load_state("networkidle", timeout=3000)
             except PlaywrightError:
                 pass
             return response
+
+        def settle_dom(pg=None, quiet_ms: int = 400, max_ms: int = 4000) -> None:
+            """Return once no element was added or removed for `quiet_ms` (bounded by `max_ms`): content
+            fetched after load (product grids, filter results) is then on the page."""
+            try:
+                (pg or page).evaluate(_SETTLE_JS, {"quiet": quiet_ms, "max": max_ms})
+            except PlaywrightError:
+                pass
 
         def snapshot(modal: bool, pg=None) -> str:
             pg = pg or page
@@ -418,13 +641,226 @@ def explore(
             except PlaywrightError:
                 return ""
 
+        def visible_texts(pg=None) -> list[str]:
+            try:
+                return (pg or page).evaluate(_TEXTS_JS)
+            except PlaywrightError:
+                return []
+
+        def stable_texts() -> tuple[list[str], set[str]]:
+            """Visible text twice, 0.6 s apart: fragments that changed in between (clocks, live feeds) are
+            volatile and are never used as expectations."""
+            first = visible_texts()
+            page.wait_for_timeout(600)
+            second = visible_texts()
+            return second, set(first) ^ set(second)
+
+        def probe_list(screen: Screen, extracted: _Extracted) -> list[tuple[Element, str, str | None]]:
+            out: list[tuple[Element, str, str | None]] = []
+            for el in screen.elements:
+                raw = extracted.raw[el.id]
+                if _is_trigger(el, raw):
+                    out.append((el, "click", None))
+                    continue
+                if not full or el.disabled or el.destructive or el.writes:
+                    continue
+                if el.kind in ("checkbox", "radio"):
+                    out.append((el, "click", None))
+                elif el.kind == "select":  # also inside GET forms: single-page apps sort/filter without submitting
+                    current = raw.get("value") or ""
+                    opts = [o for o in el.options if o and o != current][:FULL_LIMITS["max_select_options"]]
+                    out += [(el, "select", o) for o in opts]
+                elif el.kind == "slider":
+                    out += [(el, "press", k) for k in _KEYS]
+                elif el.kind in ("input", "textarea") and (el.input_type or "text") not in ("hidden",):
+                    out.append((el, "fill", ""))
+                    if not el.sensitive:
+                        bad = invalid_sample(el)
+                        if bad:
+                            out.append((el, "fill", bad))
+                        if (el.input_type or "text") in ("text", "search", "email", "tel", "url") \
+                                or el.kind == "textarea":
+                            out.append((el, "fill", SPECIAL_CHARS))  # QA practice: special characters alone
+            return out
+
+        def run_probes(screen: Screen, extracted: _Extracted, depth: int) -> None:
+            for trig, action, value in probe_list(screen, extracted)[:max_triggers]:
+                if len(screens) >= page_budget or time.monotonic() > deadline:
+                    break
+                if full and action == "click":
+                    ident = (trig.kind, re.sub(r"\d+", "#", (trig.label or "").casefold()), trig.locator.value)
+                    if ident in tried_triggers:
+                        stats["site_wide_skipped"] += 1
+                        continue  # the same control on another page (header, chat, shared filters)
+                    tried_triggers.add(ident)
+                state_id = f"S{len(screens) + 1:02d}"
+                what = {"click": f"'{trig.label}'", "select": f"'{value}' in '{trig.label}'",
+                        "press": f"{value} on '{trig.label}'", "fill": f"{value!r} in '{trig.label}'"}[action]
+                report(f"Trying {what} on {screen.path} ({len(screens) + 1}/{max_screens})")
+                try:
+                    fresh()
+                    page.goto("about:blank")  # force a fresh document, even for hash routes
+                    load(screen.url)
+                    before, volatile = stable_texts() if full else ([], set())
+                    writes_before = len(blocked_writes)
+                    loc = locators.resolve(page, trig.locator)
+                    if action == "click":
+                        loc.click(timeout=3000)
+                    elif action == "select":
+                        loc.select_option(label=value, timeout=3000)
+                    elif action == "press":
+                        loc.press(value, timeout=3000)
+                    else:
+                        loc.fill(value, timeout=3000)
+                        loc.blur(timeout=3000)
+                    if full:
+                        stats["probes"] += 1
+                        page.wait_for_timeout(150)
+                        wait_network_quiet(quiet_ms=400, max_ms=6000)
+                        settle_dom(quiet_ms=400, max_ms=4000)
+                        if len(blocked_writes) > writes_before:
+                            # It tried to change server state: not an in-page effect. Generated cases treat it
+                            # as a write (approved write mode only), never as a passing UI check.
+                            trig.writes = True
+                            stats["write_probes"] += 1
+                            continue
+                    else:
+                        page.wait_for_timeout(400)
+                    after = normalize_url(page.url)
+                    if screen_key(after) != screen_key(screen.url):  # client-side or real navigation
+                        if same_origin(after, origin) and action == "click":
+                            trigger_targets[trig.id] = screen_key(after)
+                            enqueue(after, depth + 1)
+                        continue
+                    state = _extract(page, state_id, modal_only=True, max_elements=max_elements, full=full)
+                    fp = state.fingerprint(screen_key(screen.url).split("#")[0])
+                    appeared, disappeared, changes, after_texts, order = [], [], {}, [], []
+                    if full:
+                        after_texts, volatile_after = stable_texts()
+                        noise = volatile | volatile_after
+                        appeared, disappeared = text_diff(before, after_texts, noise)
+                        changes = value_changes(extracted, state, trig)
+                        order = order_change(before, after_texts, noise) if not (appeared or disappeared) else []
+                        fp = hashlib.sha1("|".join([fp, *appeared, *disappeared, *sorted(changes.values()),
+                                                    *(x for pair in order for x in pair),
+                                                    action, value or ""]).encode()).hexdigest()[:16]
+                        before_ids = {(e.kind, e.label) for e in screen.elements}
+                        revealed = [e for e in state.elements if (e.kind, e.label) not in before_ids]
+                        for e in revealed:  # links that only a menu shows (e.g. a categories dropdown) are pages too
+                            if e.kind == "link" and e.href and same_origin(e.href, origin):
+                                if may_visit_link(e.label, e.href):
+                                    enqueue(e.href, depth + 1)
+                                else:
+                                    stats["unsafe_links_skipped"] += 1
+                        if not (appeared or disappeared or changes or revealed or order):
+                            stats["probes_without_effect"] += 1
+                            continue
+                    if fp == screen.fingerprint or fp in fingerprints or not state.elements:
+                        continue  # nothing new (or a state we already have)
+                    shot = out_dir / f"{state_id}.png"
+                    page.screenshot(path=str(shot), full_page=True)
+                    screens.append(Screen(
+                        id=state_id, url=screen.url, path=screen.path, title=page.title(),
+                        status_code=screen.status_code, headings=state.headings or screen.headings,
+                        elements=state.elements, screenshot=shot.name, aria_snapshot=snapshot(state.modal),
+                        kind="state", parent_id=screen.id, entry=[trig.id], trigger_label=trig.label,
+                        fingerprint=fp, trigger_action=action, trigger_value=value,
+                        texts=after_texts[:800], appeared=appeared, disappeared=disappeared, value_changes=changes,
+                        order=order,
+                    ))
+                    fingerprints[fp] = state_id
+                    if action == "click":
+                        trig.target_screen_id = state_id
+                    if full and action == "click" and appeared and len(screens) < page_budget:
+                        second_click(screen, trig, loc, state_id, appeared, writes_before)
+                except PlaywrightError as exc:
+                    log.info("Trigger %s failed: %s", trig.id, str(exc).splitlines()[0][:120])
+
+        def second_click(screen: Screen, trig: Element, loc, state_id: str, appeared: list[str],
+                         writes_before: int) -> None:
+            """Collapse / expand: click the same control again. Text the first click showed and the second
+            click removed is recorded as an observed state, so 'clicking twice hides it again' is testable."""
+            try:
+                loc.click(timeout=3000)
+                page.wait_for_timeout(150)
+                wait_network_quiet(quiet_ms=400, max_ms=6000)
+                settle_dom(quiet_ms=400, max_ms=4000)
+                if len(blocked_writes) > writes_before or screen_key(normalize_url(page.url)) != screen_key(screen.url):
+                    return
+                gone = [t for t in appeared if page.get_by_text(t, exact=False).count() == 0]
+                if not gone:
+                    return
+                tid = f"S{len(screens) + 1:02d}"
+                again = _extract(page, tid, modal_only=True, max_elements=max_elements, full=full)
+                if not again.elements:
+                    return
+                shot = out_dir / f"{tid}.png"
+                page.screenshot(path=str(shot), full_page=True)
+                fp = hashlib.sha1(f"{state_id}|again|{'|'.join(gone)}".encode()).hexdigest()[:16]
+                screens.append(Screen(
+                    id=tid, url=screen.url, path=screen.path, title=page.title(), status_code=screen.status_code,
+                    headings=again.headings or screen.headings, elements=again.elements, screenshot=shot.name,
+                    kind="state", parent_id=state_id, entry=[trig.id], trigger_label=trig.label, fingerprint=fp,
+                    trigger_action="click", disappeared=gone[:MAX_EFFECT_TEXTS],
+                ))
+                fingerprints[fp] = tid
+                stats["toggles"] = stats.get("toggles", 0) + 1
+            except PlaywrightError as exc:
+                log.info("Second click on %s failed: %s", trig.id, str(exc).splitlines()[0][:120])
+
+        def text_diff(before: list[str], after: list[str], noise: set[str]) -> tuple[list[str], list[str]]:
+            """Text that a check can rely on: shown after and not before (and the reverse), not a fragment of
+            other text (Playwright text matching is substring-based), not changing on its own, and verified
+            in the live page: appeared text is visible, disappeared text is not in the DOM at all."""
+            blob_before = "\n".join(before).casefold()
+            blob_after = "\n".join(after).casefold()
+            before_set, after_set = set(before), set(after)
+            appeared, disappeared = [], []
+            for t in after:
+                low = t.casefold()
+                if t in before_set or t in noise or low in blob_before or _VOLATILE_TEXT.search(t):
+                    continue
+                if blob_after.count(low) != 1 or not re.search(r"[A-Za-z0-9]", t):
+                    continue
+                try:
+                    if page.get_by_text(t, exact=False).first.is_visible():
+                        appeared.append(t)
+                except PlaywrightError:
+                    pass
+                if len(appeared) >= MAX_EFFECT_TEXTS:
+                    break
+            for t in before:
+                low = t.casefold()
+                if t in after_set or t in noise or low in blob_after or _VOLATILE_TEXT.search(t):
+                    continue
+                if not re.search(r"[A-Za-z]", t):
+                    continue
+                try:
+                    if page.get_by_text(t, exact=False).count() == 0:
+                        disappeared.append(t)
+                except PlaywrightError:
+                    pass
+                if len(disappeared) >= MAX_EFFECT_TEXTS:
+                    break
+            return appeared, disappeared
+
         # Approved write mode keeps room for the states that only appear after an approved write (e.g. a cart
         # with items); otherwise static pages use up the budget and those states are never tested.
         page_budget = max(1, max_screens - (MAX_SETUP_ACTIONS if write_scope else 0))
+        # Full coverage keeps part of the budget for control probes so pages cannot crowd them out, and
+        # probes run only once every reachable page is queued or explored (pages first).
+        page_cap = page_budget - (int(page_budget * FULL_LIMITS["state_share"]) if full else 0)
         try:
-            while (queue or deferred) and len(screens) < page_budget:
+            while (queue or deferred or probe_queue) and len(screens) < page_budget:
                 if time.monotonic() > deadline:
-                    warn.append(f"Exploration time budget ({time_budget_s}s) reached; {len(queue)} URLs not visited.")
+                    warn.append(f"Exploration time budget ({time_budget_s}s) reached; {len(queue)} URLs and "
+                                f"{len(probe_queue)} pages' controls not visited.")
+                    break
+                if probe_queue and (not queue or len(screens) >= page_cap):
+                    probe_screen, probe_extracted, probe_depth = probe_queue.popleft()
+                    run_probes(probe_screen, probe_extracted, probe_depth)
+                    continue
+                if not queue and not deferred:
                     break
                 url, depth, via = queue.popleft() if queue else deferred.popleft()
                 screen_id = f"S{len(screens) + 1:02d}"
@@ -432,6 +868,7 @@ def explore(
                 screen = Screen(id=screen_id, url=url, path=_route_path(url), via=via)
                 extracted = None
                 try:
+                    fresh()
                     response = load(url)
                     if is_bot_challenge(page.evaluate(BOT_CHALLENGE_JS)):
                         challenged = True
@@ -457,16 +894,24 @@ def explore(
                         screen.error = f"HTTP {screen.status_code}"
                         screen.headings = [h.strip() for h in page.locator("h1, h2").all_inner_texts() if h.strip()][:10]
                     else:
-                        extracted = _extract(page, screen_id)
+                        extracted = _extract(page, screen_id, max_elements=max_elements, full=full)
                         canonical = extracted.canonical if extracted.canonical and same_origin(extracted.canonical, origin) else None
                         if canonical and not via:
                             ckey = screen_key(canonical)
-                            if ckey != final_key and ckey in key_to_screen:  # alias of a page we have
+                            target = next((x for x in screens if x.id == key_to_screen.get(ckey)), None)
+                            # An alias differs only in its query (tracking/sort parameters) or has the same
+                            # content. A different path with different content is a single-page app whose
+                            # <link rel=canonical> still names the previous route: not an alias.
+                            plausible = target is not None and (
+                                urlsplit(canonical).path == urlsplit(final).path
+                                or target.fingerprint == extracted.fingerprint(final_key.split("#")[0]))
+                            if ckey != final_key and ckey in key_to_screen and plausible:  # alias of a page we have
                                 key_to_screen[screen_key(url)] = key_to_screen[ckey]
                                 stats["canonical_merged"] += 1
                                 continue
-                            screen.canonical = canonical
-                            queued_keys.add(ckey)
+                            if urlsplit(canonical).path == urlsplit(final).path:  # a stale SPA canonical names another route
+                                screen.canonical = canonical
+                                queued_keys.add(ckey)
                         screen.elements, screen.headings = extracted.elements, extracted.headings
                         screen.fingerprint = extracted.fingerprint(final_key.split("#")[0])
                         if screen.fingerprint in fingerprints and not via:  # same content under another URL
@@ -476,11 +921,16 @@ def explore(
                         parent = _template_parent(canonical or final)
                         if parent and not via:
                             screen.template = f"{parent}|{extracted.structure()}"
-                            if templates[screen.template] >= MAX_PER_TEMPLATE:
+                            group = len(template_links.get(parent, ()))
+                            limit = MAX_PER_TEMPLATE if not full else (
+                                group if group <= FULL_LIMITS["small_template_group"] else FULL_LIMITS["per_large_template"])
+                            if templates[screen.template] >= max(1, limit):
                                 stats["template_skipped"] += 1
                                 continue  # another instance of a template we already cover
                             templates[screen.template] += 1
                         screen.aria_snapshot = snapshot(False)
+                        if full:
+                            screen.texts = visible_texts()[:800]
                     shot = out_dir / f"{screen_id}.png"
                     page.screenshot(path=str(shot), full_page=True)
                     screen.screenshot = shot.name
@@ -496,7 +946,7 @@ def explore(
                 if via:
                     form_targets.setdefault(via["form_action"], []).append(screen_id)
 
-                if screen.error or depth >= MAX_DEPTH:
+                if screen.error or depth >= max_depth:
                     continue
                 for el in screen.elements:
                     if el.kind == "link" and el.href and same_origin(el.href, origin):
@@ -531,40 +981,10 @@ def explore(
 
                 if not interact:
                     continue
-                triggers = [e for e in screen.elements if _is_trigger(e, extracted.raw[e.id])][:MAX_TRIGGERS_PER_PAGE]
-                for trig in triggers:
-                    if len(screens) >= page_budget or time.monotonic() > deadline:
-                        break
-                    state_id = f"S{len(screens) + 1:02d}"
-                    report(f"Trying '{trig.label}' on {screen.path} ({len(screens) + 1}/{max_screens})")
-                    try:
-                        page.goto("about:blank")  # force a fresh document, even for hash routes
-                        load(screen.url)
-                        locators.resolve(page, trig.locator).click(timeout=3000)
-                        page.wait_for_timeout(400)
-                        after = normalize_url(page.url)
-                        if screen_key(after) != screen_key(screen.url):  # client-side or real navigation
-                            if same_origin(after, origin):
-                                trigger_targets[trig.id] = screen_key(after)
-                                enqueue(after, depth + 1)
-                            continue
-                        state = _extract(page, state_id, modal_only=True)
-                        fp = state.fingerprint(screen_key(screen.url).split("#")[0])
-                        if fp == screen.fingerprint or fp in fingerprints or not state.elements:
-                            continue  # nothing new (or a state we already have)
-                        shot = out_dir / f"{state_id}.png"
-                        page.screenshot(path=str(shot), full_page=True)
-                        screens.append(Screen(
-                            id=state_id, url=screen.url, path=screen.path, title=page.title(),
-                            status_code=screen.status_code, headings=state.headings or screen.headings,
-                            elements=state.elements, screenshot=shot.name, aria_snapshot=snapshot(state.modal),
-                            kind="state", parent_id=screen.id, entry=[trig.id], trigger_label=trig.label,
-                            fingerprint=fp,
-                        ))
-                        fingerprints[fp] = state_id
-                        trig.target_screen_id = state_id
-                    except PlaywrightError as exc:
-                        log.info("Trigger %s failed: %s", trig.id, str(exc).splitlines()[0][:120])
+                if full:
+                    probe_queue.append((screen, extracted, depth))
+                else:
+                    run_probes(screen, extracted, depth)
         finally:
             context.close()
 
@@ -572,6 +992,13 @@ def explore(
             _discover_write_states(browser, screens, origin, write_scope, out_dir, key_to_screen, fingerprints,
                                    storage_state, max_screens, deadline, nav_timeout_ms, report, warn, load, snapshot,
                                    context_options)
+        if write_mode == "test_env" and not challenged:
+            from . import lifecycle  # create -> edit -> delete with AutoTest's own records only
+
+            found = lifecycle.discover(browser, screens, origin, context_options=context_options or DEFAULT_CONTEXT,
+                                       storage_state=storage_state, load=load, report=report, warn=warn,
+                                       deadline=deadline + 120, telemetry=TELEMETRY_PATTERN)
+            report(f"Test environment: {found} add/edit/delete flow(s) observed")
         browser.close()
 
     if egress.blocked:

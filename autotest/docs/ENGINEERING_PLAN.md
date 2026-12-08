@@ -49,6 +49,10 @@ verified. Anything not verified here is labelled as such.
 | 5 | Background execution | Done |
 | 6 | Playwright reliability | Done (Chromium only) |
 | 7 | Security | Done, without authentication (by decision) |
+| 7b | Full coverage mode | Done (steps 1–2 of the coverage plan) |
+| 7d | Saved credentials and automatic sign-in | Done (phase 1 of the credentials plan) |
+| 7e | Forms that need connection details | Done (phase 2 of the credentials plan) |
+| 7f | Test-environment mode: add, edit, delete own records | Done (phase 3 of the credentials plan; see limits) |
 | 8 | Automated testing | See below |
 | 9 | Deployment readiness | See below |
 
@@ -384,3 +388,193 @@ matter for a single-user tool that drives a browser against URLs it is given. Ea
   steps survive), not prevented. A page can still steer which grounded cases are proposed.
 - No dependency vulnerability scanning yet (Phase 9 CI).
 
+
+
+## Phase 7b — Full coverage mode (steps 1–2 of the coverage plan)
+
+Goal: test every safe control of a site, not only its pages. Baseline on practicesoftwaretesting.com
+(standard mode, run #18): **26 cases**.
+
+**What was built**
+- New run option `coverage: "full"`:
+  - every reachable page is explored first, then every safe control on every page;
+  - controls tried: buttons, checkboxes, radios, href-less anchors, each `<select>` option, slider keys, and
+    empty / invalid values in each field;
+  - each observed effect becomes a case that replays the action and checks it. Effects are text that appeared
+    or disappeared, or a value the page changed. Text that changes on its own is filtered out;
+  - controls that fire a write are marked as writes and get no effect test.
+- Fixture tests (`test_m17_full_coverage.py`) run the generated tests against a working app and against a copy
+  with a broken filter. Only the filter cases fail on the broken copy.
+
+**Found on the live site and fixed (each was a wrong or missing result, not a tuning change)**
+| Problem | Cause | Fix |
+|---|---|---|
+| Product grids, filters and search results never seen | The site loads them with the HTTP `QUERY` method; the read-only guard treated every non-GET as a write | `QUERY` (IETF safe method) allowed with GET/HEAD/OPTIONS; POST/PUT/PATCH/DELETE still blocked |
+| Pages read as skeleton placeholders | Read at `domcontentloaded`; `networkidle` never happens with a live feed | Wait for in-flight fetch/XHR, then for loading placeholders to go, then for the DOM to settle (exploration and generated tests) |
+| /contact, /auth/login, /auth/register dropped as "aliases" of / | The SPA still showed the previous route's `<link rel=canonical>` | Canonical merge only for the same path or identical content; a stale canonical is not recorded |
+| A panel opened by one probe stayed open on every later page | The site keeps it in local storage | Fresh browser context (same session) per page and probe in full mode |
+| "I typed X and the field holds X" recorded as an effect | The probed field's own value was compared | The probed control is excluded |
+| 44 of 54 live failures: locators not found | The demo reseeded its data twice in one afternoon; `data-test="category-<id>"` and `/product/<id>` changed | Attribute values holding ids are never used as locators; id pages are reached through their link; URL checks match the id segment as `*` |
+| Every test "blocked" | Cloudflare's bot-detection script POSTs to `/cdn-cgi/` and was taken for an application write | `/cdn-cgi/` classed as telemetry (still blocked) |
+| `expect_text` failed while the text was visible | The first match was a hidden copy in a closed menu | Any visible match counts |
+| Quantity 0 / 100 "not rejected" | The site corrects the value (0 → 1) instead of flagging it | "Rejected" = flagged invalid **or** corrected; a field that keeps the value still fails (regression test both ways) |
+
+**Measured (live site, read-only, no login)**
+- Exploration: 63 screens (26 pages, 37 control states) in 904 s.
+- **153 cases** against 26 in standard mode:
+  - navigation 44, state transitions 25, positive 23, filter/sort 22, accessibility 13;
+  - empty input 9, invalid input 8, error handling 4, boundary 4, negative 1.
+- Execution: **148 passed, 5 failed**. All 5 were AutoTest faults (a stale-canonical navigation case and four
+  quantity boundary cases), fixed above. The four quantity cases re-run on the live site: 4/4 passed. The
+  navigation case needs a fresh exploration to disappear; that has not been re-run.
+- DemoShop benchmark (standard mode): unchanged.
+
+**Limits (not done)**
+- One action deep: no combinations (two filters, filter then page 2) and no sort-order checks. A sort only
+  reorders items, and there is no order assertion yet.
+- Validation messages that appear only on submit (login, register, contact on this site) are not covered:
+  submitting stays blocked in read-only mode.
+- Expectations are the data seen during exploration; if the catalogue changes (prices, stock, new products),
+  those cases fail and need review.
+- Locators by visible text: a card whose name is a prefix of another card's name ("Claw Hammer" /
+  "Claw Hammer with Shock Reduction Grip") gets no locator and no test.
+- Full coverage takes 15–25 minutes on this site.
+- Signed-in coverage (step 3) and written-up unsafe cases (step 4) are not started.
+
+
+## Phase 7c — Patterns from the QA team's sheet, Excel in and out
+
+The QA team's official sheet (743 scenarios, 16 screens of the Mage application, 54 mandatory) was read once to
+learn *which kinds of checks* the team values. It is used as an answer key, never as input: copying its
+scenarios into generation would make any score against it meaningless.
+
+| Built | How it is grounded | Proof |
+|---|---|---|
+| Sort-order checks (`expect_order`) | Only a reversal exploration observed after that exact action | Fixture: passes on the working shop, fails when sorting does nothing, nothing else blamed |
+| Special characters alone in each text field | A case exists only if the page showed a message | Fixture: message observed, case passes |
+| Collapse / expand (second click) | Recorded only if the second click removed what the first showed; the validator accepts the second click only where exploration made it | Fixture: observed, case passes |
+| Sort dropdowns inside a `<form method=get>` | Full mode skipped them, expecting the form URL to cover them; a single-page app never submits that form, so sorting was never tried on practicesoftwaretesting.com. Now chosen in the page | Live: each sort now shows what it brings to page 1 ("Price (High - Low)" → "Drawer Tool Cabinet") |
+| Export in the team's layout | — | Opens in openpyxl; columns and grouping checked |
+| Compare with an official sheet | Word matching, one-to-one where possible, two feature words required | A run against its own export: 68/68, 0 extra. The team's sheet against the unrelated DemoShop run: 0 of 743 (3.5% before generic words were excluded, fixed with a regression test) |
+
+**Not done**
+- The team's largest groups need **Save** (≈110 validation and ≈215 create scenarios) or running jobs (≈80):
+  read-only mode cannot verify them. That needs approved writes on a Mage staging environment and, when its
+  API is on another host, an explicit extra write host (not built).
+- The comparison is by wording. It can miss a case worded differently and can pair a scenario with a case that
+  shares its words but tests something else: every match is labelled *likely* and needs a person to confirm.
+- AutoTest has not been run against a Mage application; the score against the team's sheet is unknown.
+
+## Phase 7d — Saved credentials and automatic sign-in (phase 1 of the credentials plan)
+
+The team will run AutoTest on a server against Mage's application, which has no saved login session and asks
+for many kinds of connection details (databases, repositories and others). The plan, agreed with the user:
+
+| Phase | What | State |
+|---|---|---|
+| 1 | Encrypted credential store; automatic sign-in with a saved login | Done |
+| 2 | Recognise any form that needs connection details; ask on the run page; reuse saved profiles | Done (asks after exploration, see below) |
+| 3 | Test-environment write mode, chosen per run: create, edit, delete with checks; only AutoTest's own records | Done (existing-data opt-in not built) |
+| 4 | Server hardening: internal network only, secrets masked in screenshots and traces | Not built |
+
+**Decisions in phase 1**
+- Generic fields, not a fixed "database" form: the application asks for many kinds of connection.
+- The same Fernet key and vault as login sessions; no second key to manage. A company secret manager
+  (Vault, Azure Key Vault) would replace the key file on a server; not built.
+- Field names that look sensitive are forced secret, so a mis-ticked checkbox cannot expose a password.
+- Automatic sign-in produces an ordinary login session, so exploration and execution needed no change other
+  than signing in again first. A failed re-sign-in stops the run (honest) rather than falling back to old
+  cookies that would make every page look like the login page.
+- Typing only on the login URL's origin: credentials are never handed to a page that redirected elsewhere.
+- MFA is not bypassed: the sign-in stops and says so.
+
+**Verified:** `tests/test_m19_credentials.py` (15 tests): encryption at rest (no value in the vault files or
+the database), secret values never in API responses or the audit log, keep-unchanged updates, any-field
+connections, sign-in, two-step sign-in, wrong password (the page's own message, no values in the error),
+one-time code refusal on DemoShop, another-origin refusal, re-sign-in before runs, failure stops the run.
+In the app: a DemoShop login was saved and **Sign in now** stopped at DemoShop's one-time code, as designed.
+
+**Not verified:** sign-in on the Mage application (its login page has not been seen); login pages built
+inside iframes or with custom (non-input) controls are not handled.
+
+## Phase 7e — Forms that need connection details (phase 2 of the credentials plan)
+
+**What it does.** After exploration, `app/connections.py` lists every form whose labels ask for connection
+details (two or more connection fields, at least one technical: host, port, URL, database, key/token, client
+id, repository). Each is matched to saved credentials by field name, then by kind. One full fit links by itself;
+otherwise the run page asks: link a saved credential, or save new details pre-filled with the form's field names.
+
+**Trade-off: asking after exploration, not pausing in the middle.** The plan said "pause the run and ask".
+Read-only exploration never submits a form, so it could not use the details mid-way; a real pause would also
+hold a worker and its lease for as long as a person takes to answer. The run already stops for people at
+review, so the question is asked there. A mid-exploration pause becomes useful with phase 3, when exploration
+may submit forms on a test system and record what the application answers.
+
+**What is generated, and what is refused.** Only grounded checks: the saved values pass the form's browser
+checks. The validator rejected "saved details enable 'Test connection'" (that button was only ever observed
+disabled), and no "connection succeeds" case is generated (no success message was ever observed). Both are
+correct refusals; they become possible once phase 3 observes them.
+
+**Secrets.** Values reach only the test process, only for credentials linked to the run. Found while
+building: a Playwright trace of a failing test records every typed value. Tests that type a saved value (or
+any `secret()`, which also fixes the same gap for passwords supplied as environment variables) now keep no
+trace; their screenshot still shows password fields masked. Values are also scrubbed from pytest output and
+messages.
+
+**Verified:** `tests/test_m20_connections.py` (14 tests): recognition of database, repository, API, mail
+forms and refusal of login, sign-up and search forms; matching by name and kind; auto-link only when exactly
+one credential fits; end to end on a fixture site (explore, auto-link, generate, execute: passed; no value in
+any run file; no trace); a failing case keeps a screenshot and no trace; ask, link, refuse an incomplete
+credential, unlink (cases removed), audit without values. In the app (run #20, DemoShop with the unlinked
+`/admin/connections.html` fixture as an extra start path): the form was listed as needing details, details
+were saved from the run page, TC-037 was added, approved, executed and passed, and the password was found in
+no run file.
+
+**Not verified / not built:** real Mage forms (not seen yet); forms whose fields are custom widgets rather
+than inputs; select fields are not filled from credentials; using the details during exploration (phase 3).
+
+
+## Phase 7f — Test-environment mode: add, edit, delete own records (phase 3 of the credentials plan)
+
+**Decision (user):** the mode is chosen per run on the New run page, with a required confirmation that the
+site is a test environment; not a server-wide host list.
+
+**What it does.** `app/lifecycle.py` finds add forms (POST, a name-like field, a submit, no passwords or
+connection fields) that sit next to a list with Edit/Delete controls. In its own browser context it adds
+`autotest-xxxxxxxx`, finds the row that shows that name, renames it there, deletes it there, and checks the
+list after each stage. What it saw is stored on the screen (`Screen.lifecycle`). Cases use one step type,
+`lifecycle` (create / edit / delete), validated against that record: only observed stages, in order, always
+ending with delete. Code generation renders each stage into plain Playwright with a `finally` cleanup.
+
+**Own data only, enforced on requests.** `app/writeguard.py` is shared by exploration and copied verbatim into
+each generated suite. A request that changes a record (PUT/PATCH/DELETE, an edit/delete path segment, a
+`_method` override, a GraphQL delete/update mutation, or a body `id`) must name a record in the test's
+ledger. The ledger holds ids from the row AutoTest is changing (which shows its marker) and ids the server
+returned for AutoTest's own create, scoped by collection path so project 7 does not unlock user 7. A change
+that names no id is blocked rather than guessed. Jobs/bulk actions, payment, checkout, logout and account
+deletion are always blocked.
+
+**Trade-offs.**
+- Conservative by design: a real app whose rows carry no ids and whose create response returns none gets its
+  edit/delete blocked and reported, not allowed. Creating a child under an existing parent
+  (`POST /projects/7/tasks`) is allowed; changing it under an id-less URL is blocked.
+- The browser-side row match (`text=marker` + the control, deepest container) and the request guard are two
+  independent layers; either alone stops a change to existing data.
+- The planned "existing data too" opt-in was not built: it adds risk and no test coverage beyond the own-record
+  lifecycle.
+- Modal confirmations are handled only inside `role=dialog`/`<dialog>`; a non-semantic modal means delete is
+  not observed and no case is generated.
+
+**Verified:** `tests/test_m21_test_env.py` (27 tests). Guard rules: creates allowed; deletes and edits of
+existing records blocked (REST, form posts, method override, GraphQL, body ids, id-less changes); harvested
+and server-returned ids allowed; collection scoping; jobs, payment, checkout, logout, other sites blocked.
+End to end on the DemoShop records admin: exploration added, renamed and deleted its own record and left the
+two seeded projects and the job counter untouched; both generated cases passed and cleaned up; the cases are
+refused outside test-environment mode; tampered lifecycle cases are rejected; with renaming broken on the
+server the edit case fails and its `finally` block still deletes the record; a direct click on Delete of a
+seeded project and on "Run nightly cleanup" are both aborted in the browser; the API requires the
+confirmation.
+
+**Not verified:** any real company application. Single-page apps that keep record ids only in memory, inline
+(non-form) editors, and non-semantic confirmation modals are expected to show up as "not observed" or
+"blocked", not as passes; that has not been tried on a real site.

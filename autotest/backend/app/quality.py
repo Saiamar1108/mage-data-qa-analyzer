@@ -87,6 +87,9 @@ def verification_level(case: TestCaseDraft, screens: list[Screen]) -> str:
             continue
         if st.action == "goto":
             continue
+        if st.action == "lifecycle":  # each stage checks the list page after its action (app/lifecycle.py)
+            level = max(level, 4)
+            continue
         if st.action in ("expect_number", "expect_changed"):
             level = max(level, 4)
         elif st.action == "expect_url":
@@ -113,6 +116,10 @@ def describe_check(step: TestStep, elements: dict[str, Element], screens: dict[s
     el = elements.get(step.element_id or "")
     n = _name(el, step.element_id)
     sc = screens.get(step.screen_id or "")
+    if step.action == "lifecycle":
+        from .lifecycle import describe
+
+        return describe(step.value or "", sc)
     return {
         "expect_visible": f"{n} is visible",
         "expect_hidden": f"{n} is not visible",

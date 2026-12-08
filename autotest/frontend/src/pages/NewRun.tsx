@@ -10,16 +10,19 @@ export function NewRun({ health, onCreated }: { health: Health | null; onCreated
   const [authorized, setAuthorized] = useState(false)
   const [mode, setMode] = useState('heuristic')
   const [maxScreens, setMaxScreens] = useState(12)
+  const [coverage, setCoverage] = useState<'standard' | 'full'>('standard')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [sessionId, setSessionId] = useState('')
-  const [writeMode, setWriteMode] = useState(false)
+  const [writeMode, setWriteMode] = useState<'read_only' | 'scope' | 'test_env'>('read_only')
+  const [testEnvOk, setTestEnvOk] = useState(false)
   const [scopeText, setScopeText] = useState('/cart/*')
   const [seedText, setSeedText] = useState('')
   const { sessions } = useSessions()
   let origin = ''
   try { origin = new URL(url).origin } catch { /* still typing */ }
   const usable = sessions.filter((s) => s.status === 'saved' && s.origin === origin)
+  const screenCap = coverage === 'full' ? (health?.max_screens_full ?? 150) : (health?.max_screens ?? 15)
   const local = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(url)
 
   useEffect(() => { if (health?.gemini_configured) setMode('gemini') }, [health])
@@ -28,15 +31,19 @@ export function NewRun({ health, onCreated }: { health: Health | null; onCreated
     e.preventDefault()
     const scope = parsePaths(scopeText)
     const seeds = parsePaths(seedText)
-    if (writeMode && (!scope.paths.length || scope.invalid.length)) {
+    if (writeMode === 'scope' && (!scope.paths.length || scope.invalid.length)) {
       setError('Write scope: list same-origin path patterns starting with /, e.g. /cart/*'); return
     }
     if (seeds.invalid.length) { setError('Extra start paths must start with /'); return }
+    if (writeMode === 'test_env' && !testEnvOk) {
+      setError('Test environment: confirm that this site is a test environment (not production).'); return
+    }
     setBusy(true); setError('')
     try {
       const chosen = usable.some((s) => s.id === sessionId) ? sessionId : undefined
       const run = await api.create({ url, authorized, ai_mode: mode, max_screens: maxScreens, session_id: chosen,
-        write_scope: writeMode ? scope.paths : [], seed_paths: seeds.paths })
+        write_scope: writeMode === 'scope' ? scope.paths : [], write_mode: writeMode,
+        test_env_confirmed: writeMode === 'test_env' && testEnvOk, seed_paths: seeds.paths, coverage })
       onCreated(run.id)
     } catch (err) { setError((err as Error).message) } finally { setBusy(false) }
   }
@@ -65,11 +72,24 @@ export function NewRun({ health, onCreated }: { health: Health | null; onCreated
             </label>
             <label className="field">
               <span className="field-label">Max screens</span>
-              <input type="number" min={1} max={health?.max_screens ?? 15} value={maxScreens}
+              <input type="number" min={1} max={screenCap} value={maxScreens}
                 onChange={(e) => setMaxScreens(Number(e.target.value))} />
-              <span className="field-hint">Up to {health?.max_screens ?? 15}</span>
+              <span className="field-hint">Up to {screenCap}</span>
             </label>
           </div>
+
+          <fieldset>
+            <legend>Coverage</legend>
+            <div className="choice-group">
+              <label className="choice"><input type="radio" name="coverage" checked={coverage === 'standard'} onChange={() => setCoverage('standard')} />
+                <span><span className="choice-title">Standard</span>
+                  <span className="choice-text">Pages, menus and dialogs, forms and search. A few minutes.</span></span></label>
+              <label className="choice"><input type="radio" name="coverage" checked={coverage === 'full'}
+                onChange={() => { setCoverage('full'); setMaxScreens(health?.max_screens_full ?? 150) }} />
+                <span><span className="choice-title">Full coverage</span>
+                  <span className="choice-text">Every page first, then every safe button, checkbox, option, slider and field: each observed change becomes a test. Can take 20 minutes or more.</span></span></label>
+            </div>
+          </fieldset>
 
           <label className="field">
             <span className="field-label">Login session</span>
@@ -78,21 +98,38 @@ export function NewRun({ health, onCreated }: { health: Health | null; onCreated
               {usable.map((s) => <option key={s.id} value={s.id}>{s.name} (saved {s.saved_at})</option>)}
             </select>
             <span className="field-hint">{usable.length ? 'Reused for exploration and test runs.'
-              : <>No saved session for {origin || 'this origin'}. <a href="#/sessions">Create one under Login sessions</a>.</>}</span>
+              : <>No saved session for {origin || 'this origin'}. <a href="#/sessions">Create one under Logins &amp; credentials</a>.</>}</span>
           </label>
 
           <fieldset>
             <legend>Execution mode</legend>
             <div className="choice-group">
-              <label className="choice"><input type="radio" name="mode" checked={!writeMode} onChange={() => setWriteMode(false)} />
+              <label className="choice"><input type="radio" name="mode" checked={writeMode === 'read_only'} onChange={() => setWriteMode('read_only')} />
                 <span><span className="choice-title">Read-only</span>
                   <span className="choice-text">Default. Exploration and tests only read. Cases that change server state are reported as <i>blocked</i>, never as passed.</span></span></label>
-              <label className="choice"><input type="radio" name="mode" checked={writeMode} onChange={() => setWriteMode(true)} />
+              <label className="choice"><input type="radio" name="mode" checked={writeMode === 'scope'} onChange={() => setWriteMode('scope')} />
                 <span><span className="choice-title">Approved writes</span>
                   <span className="choice-text">For a test environment you control: state-changing requests are allowed only on the paths below. Checkout, payment, deletion and logout stay blocked.</span></span></label>
+              <label className="choice"><input type="radio" name="mode" checked={writeMode === 'test_env'} onChange={() => setWriteMode('test_env')} />
+                <span><span className="choice-title">Test environment: add, edit, delete own test data</span>
+                  <span className="choice-text">AutoTest may add records, then edit and delete only the ones it created (named <code>autotest-…</code>). Changes to existing records, jobs (run, start, restore, import…), payment and logout are blocked.</span></span></label>
             </div>
           </fieldset>
-          {writeMode && (
+          {writeMode === 'test_env' && (
+            <Callout tone="warning" title="Use a staging site with test data, never production">
+              <p>What AutoTest does here:</p>
+              <ul>
+                <li>It fills each add form next to a list with Edit/Delete buttons using a new name such as <code>autotest-3fa9c1d2</code>, checks the record appears, renames it, deletes it, and checks it is gone.</li>
+                <li>It edits or deletes only rows that show its own name. Every request is checked, and a change to any other record is stopped and reported as <i>blocked</i>.</li>
+                <li>A test that fails part-way still removes what it created. Anything it could not remove is listed in the result.</li>
+              </ul>
+              <label className="check">
+                <input type="checkbox" checked={testEnvOk} onChange={(e) => setTestEnvOk(e.target.checked)} />
+                <span>This site is a test environment. AutoTest may create, edit and delete its own <code>autotest-…</code> records here.</span>
+              </label>
+            </Callout>
+          )}
+          {writeMode === 'scope' && (
             <label className="field">
               <span className="field-label">Write scope</span>
               <input value={scopeText} onChange={(e) => setScopeText(e.target.value)} placeholder="/cart/*" aria-label="Write scope" className="mono" />

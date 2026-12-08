@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from './api'
+import { CredentialsPanel } from './Credentials'
 import type { AuthSession } from './api'
 import { relativeTime } from './logic'
 import { Badge, Button, Callout, Card, EmptyState, Icon, Modal, PageHeader, Spinner, useToast } from './ui'
@@ -41,8 +42,10 @@ export function SessionsView() {
   return (
     <div className="page">
       <div className="brand-hero">
-        <PageHeader eyebrow={<span>Mage Data · AutoTest</span>} title="Login sessions" description="Reuse a signed-in browser session for exploration and test runs, without AutoTest ever seeing a password." />
+        <PageHeader eyebrow={<span>Mage Data · AutoTest</span>} title="Logins & credentials" description="Let AutoTest sign in with a saved login, or reuse a browser session you signed in yourself. Everything is stored encrypted." />
       </div>
+      <CredentialsPanel onSignIn={reload} />
+      <h2 className="card-title" style={{ margin: "28px 0 12px" }}>Login sessions</h2>
       <div className="split">
         <div className="stack">
           <Card flush title="Saved and pending sessions" description="Each session is bound to one origin and stored encrypted.">
@@ -51,7 +54,8 @@ export function SessionsView() {
               : sessions.map((s) => (
                 <div key={s.id} className="session-row">
                   <div style={{ minWidth: 0 }}>
-                    <div className="row"><b>{s.name}</b><Badge tone={TONE[s.status]}>{LIVE.includes(s.status) && <span className="pulse" />}{s.status.replace(/_/g, ' ')}</Badge></div>
+                    <div className="row"><b>{s.name}</b><Badge tone={TONE[s.status]}>{LIVE.includes(s.status) && <span className="pulse" />}{s.status.replace(/_/g, ' ')}</Badge>
+                      {s.credential_id && <Badge tone="info" title="AutoTest signs in again with the saved credential before every run">Signs in automatically</Badge>}</div>
                     <div className="small muted ellipsis">{s.origin}</div>
                     {s.error && <div className="small" style={{ color: 'var(--danger)' }}>{s.error}</div>}
                   </div>
@@ -64,7 +68,7 @@ export function SessionsView() {
                       <Button variant="primary" size="sm" icon="check" loading={busy === `save-${s.id}`} onClick={() => act(`save-${s.id}`, () => api.saveSession(s.id), 'Session saved')}>Save session</Button>
                       <Button size="sm" loading={busy === `cancel-${s.id}`} onClick={() => act(`cancel-${s.id}`, () => api.cancelSession(s.id), 'Login cancelled')}>Cancel</Button>
                     </>}
-                    {s.status === 'starting' && <span className="small muted row"><Spinner />Opening browser…</span>}
+                    {s.status === 'starting' && <span className="small muted row"><Spinner />{s.credential_id ? 'Signing in…' : 'Opening browser…'}</span>}
                     {!LIVE.includes(s.status) && <Button size="sm" variant="danger" icon="trash" onClick={() => setConfirm(s)}>Delete</Button>}
                   </div>
                 </div>

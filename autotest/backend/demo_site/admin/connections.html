@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Connections | DemoShop admin</title>
+<link rel="stylesheet" href="/style.css"></head>
+<body><header><nav aria-label="Main">
+<a href="/index.html">Home</a> <a href="/products.html">Products</a> <a href="/contact.html">Contact</a>
+<a href="/login.html">Sign in</a> <a href="/account.html">Account</a> <a href="/cart.html">Cart</a>
+</nav></header><main><h1>New database connection</h1>
+<!-- Not linked from any page: reached only as an extra start path (/admin/connections.html), so the
+     benchmark's ground truth is unchanged. Fixture for connection-form detection. -->
+<form id="conn">
+<label for="name">Connection name</label><input id="name" required>
+<label for="host">Host</label><input id="host" required>
+<label for="port">Port</label><input id="port" type="number" min="1" max="65535" required>
+<label for="db">Database</label><input id="db" required>
+<label for="user">Username</label><input id="user" required>
+<label for="pw">Password</label><input id="pw" type="password" required>
+<button type="button" id="test" disabled>Test connection</button>
+<button type="submit">Save</button>
+</form>
+<script>
+const f = document.getElementById("conn"), t = document.getElementById("test");
+f.addEventListener("input", () => { t.disabled = ![...f.querySelectorAll("input")].every(i => i.value); });
+f.addEventListener("submit", e => e.preventDefault());
+</script></main>
+<footer>DemoShop is a local test fixture for the AutoTest prototype.</footer></body></html>

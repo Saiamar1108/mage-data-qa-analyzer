@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, fileUrl } from '../api'
+import { api, exportUrl, fileUrl } from '../api'
 import type { RunDetail, Stage } from '../api'
-import { countsFromResults, hostOf, isLegacy, notRunCount, relativeTime } from '../logic'
+import { countsFromResults, hostOf, isLegacy, notRunCount, relativeTime, writeModeLabel } from '../logic'
 import type { RunTab } from '../logic'
 import { Button, Callout, EmptyState, Icon, PageHeader, PageSkeleton, Spinner, StageBadge, Tabs, useToast } from '../ui'
 import type { IconName } from '../ui'
@@ -10,6 +10,8 @@ import { Execution } from './run/Execution'
 import { Explorer } from './run/Explorer'
 import { Logs } from './run/Logs'
 import { Report } from './run/Report'
+import { SheetCompare } from './run/SheetCompare'
+import { ConnectionsPanel } from './run/Connections'
 
 const ACTIVE: Stage[] = ['queued', 'exploring', 'generating', 'building_scripts', 'executing', 'reporting']
 const FLOW: { stage: Stage[]; label: string; icon: IconName }[] = [
@@ -85,7 +87,7 @@ export function RunPage({ runId, tab, onChange, onTab }: { runId: number; tab?: 
             <a className="chip" href={run.url} target="_blank" rel="noreferrer"><Icon name="external" size={13} /><span className="ellipsis" style={{ maxWidth: 340 }}>{run.url}</span></a>
             <span className="chip"><Icon name={run.ai_mode === 'gemini' ? 'sparkle' : 'list'} size={13} />{run.ai_mode === 'gemini' ? 'Gemini' : 'Rule-based'}</span>
             <span className="chip"><Icon name="layers" size={13} />Up to {run.max_screens} screens</span>
-            <span className="chip"><Icon name="shield" size={13} />{run.options?.write_scope?.length ? `Approved writes: ${run.options.write_scope.join(', ')}` : isLegacy(run.summary) ? 'Mode not recorded' : 'Read-only'}</span>
+            <span className="chip"><Icon name="shield" size={13} />{isLegacy(run.summary) && !run.options?.write_scope?.length ? 'Mode not recorded' : writeModeLabel(run.options)}</span>
             {run.session_id && <span className="chip"><Icon name="lock" size={13} />Logged-in session</span>}
             <span className="chip" title={run.created_at}><Icon name="clock" size={13} />Started {relativeTime(run.created_at)}</span>
           </span>
@@ -97,6 +99,7 @@ export function RunPage({ runId, tab, onChange, onTab }: { runId: number; tab?: 
               {stopping ? 'Cancelling…' : job.state === 'queued' ? 'Cancel (queued)' : 'Cancel'}</Button>}
             <Button icon="refresh" loading={refreshing} onClick={async () => { setRefreshing(true); await load(); onChange(); setRefreshing(false) }}>Refresh</Button>
             {hasReport && <a className="btn btn-secondary" href={fileUrl(run.id, 'report.html')} target="_blank" rel="noreferrer"><Icon name="external" />HTML report</a>}
+            {run.test_cases.length > 0 && <a className="btn btn-secondary" href={exportUrl(run.id)} download><Icon name="download" />Export to Excel</a>}
             {run.stage === 'awaiting_review' && current !== 'cases' && <Button variant="primary" icon="list" onClick={() => onTab('cases')}>Review {run.test_cases.length} cases</Button>}
           </>
         }
@@ -113,6 +116,8 @@ export function RunPage({ runId, tab, onChange, onTab }: { runId: number; tab?: 
       {active && <div className="progress" aria-hidden="true"><span /></div>}
       {isLegacy(run.summary) && <div className="banner"><Callout tone="warning" title="Legacy results">These results were recorded by an earlier AutoTest version that did not separate blocked (unverified) checks from passes, so some passes may not have verified their outcome. Re-run this target for current results.</Callout></div>}
       {error && <div className="banner"><Callout tone="warning" title="Could not refresh this run">{error}</Callout></div>}
+      {run.test_cases.length > 0 && !active && <SheetCompare run={run} />}
+      {!active && <ConnectionsPanel key={run.id} runId={run.id} busy={!!run.busy} onChange={() => { load(); onChange() }} />}
 
       <Tabs value={current} onChange={onTab} items={[
         { id: 'explorer', label: 'Explorer', icon: 'globe', count: run.screens.length },

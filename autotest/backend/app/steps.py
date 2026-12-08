@@ -19,10 +19,12 @@ SECRET_ENV = re.compile(r"^AUTOTEST_[A-Z0-9_]{2,40}$")
 _FILLABLE = {"input", "textarea"}
 _VALIDATABLE = {"input", "textarea", "select"}
 _CLICKABLE = {"link", "button", "checkbox", "radio"}
-_ACTIONS = {"click", "fill", "select", "check", "reload"}
+_ACTIONS = {"click", "fill", "select", "check", "reload", "press", "blur"}
+PRESS_KEYS = {"End", "Home", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Enter",
+              "Escape", "Tab", "Space"}
 _ASSERTIONS = {"expect_visible", "expect_hidden", "expect_text", "expect_url", "expect_invalid", "expect_valid",
                "expect_enabled", "expect_disabled", "expect_value", "expect_number", "expect_changed",
-               "expect_accessible_name", "expect_no_text"}
+               "expect_accessible_name", "expect_no_text", "expect_order"}
 _NUMBER_VALUE = re.compile(r"^([+=-])(\d{1,4})$")
 _FIRST_NUMBER = re.compile(r"\d+")
 _NUMERIC = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
@@ -33,11 +35,31 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip().casefold()
 
 
+_CORPUS_CACHE: dict[tuple, str] = {}
+
+
 def _text_corpus(screens: list[Screen]) -> str:
+    key = tuple(id(s) for s in screens)
+    if key in _CORPUS_CACHE:
+        return _CORPUS_CACHE[key]
     parts = []
     for s in screens:
-        parts += [s.title, *s.headings, s.aria_snapshot, *(e.label for e in s.elements)]
-    return _norm(" \n ".join(p for p in parts if p))
+        parts += [s.title, *s.headings, s.aria_snapshot, *(e.label for e in s.elements), *s.texts, *s.appeared]
+    corpus = _norm(" \n ".join(p for p in parts if p))
+    if len(_CORPUS_CACHE) > 512:
+        _CORPUS_CACHE.clear()
+    _CORPUS_CACHE[key] = corpus
+    return corpus
+
+
+def state_after(screens: list[Screen], current: str | None, element_id: str, action: str,
+                value: str | None) -> str | None:
+    """The observed state reached from screen `current` by doing `action` (with `value`) on `element_id`."""
+    for s in screens:
+        if (s.kind == "state" and s.parent_id == current and s.entry == [element_id]
+                and s.trigger_action == action and (s.trigger_value or "") == (value or "")):
+            return s.id
+    return None
 
 
 def _has_constraint(el: Element, value: str) -> bool:
@@ -104,6 +126,8 @@ def requires_writes(case: TestCaseDraft, screens: list[Screen]) -> bool:
         if step.action == "goto" and screens_by_id.get(step.screen_id or "") and screens_by_id[step.screen_id].setup:
             return True
         el = elements.get(step.element_id or "")
+        if step.action == "lifecycle":
+            return True
         if step.action == "click" and el and el.writes:
             return True
     return False
@@ -161,6 +185,10 @@ def _only_echoes_input(case: TestCaseDraft, elements: dict[str, Element]) -> boo
 
 def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
     screens_by_id = {s.id: s for s in screens}
+    if any(st.action == "lifecycle" for st in case.steps):  # test-environment mode: own-record lifecycle
+        from .lifecycle import validate as validate_lifecycle
+
+        return (["Title is empty."] if not case.title.strip() else []) + validate_lifecycle(case, screens_by_id)
     elements = index_elements(screens)
     issues: list[str] = []
     if not case.title.strip():
@@ -184,8 +212,11 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
     # Re-checking the clicked element itself, or text the page showed before the click, passes even when the
     # click did nothing, so such a check is not evidence of the outcome.
     last_click: tuple[Element, str | None] | None = None
+    visited: set[str] = set()  # screens this case has been on
     for n, step in enumerate(case.steps, 1):
         where = f"Step {n} ({step.action})"
+        if current:
+            visited.add(current)
         if step.value is not None and len(step.value) > MAX_VALUE_LEN:
             issues.append(f"{where}: value too long.")
         if step.action in _ASSERTIONS:
@@ -227,12 +258,27 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
                 pending_write = None  # text that the starting page did not show: evidence of a change
             continue
 
+        if step.action == "expect_order":
+            # Order is evidence only when exploration saw this exact action reverse these two texts.
+            here = screens_by_id.get(current or "")
+            pair = [_norm(step.value or ""), _norm(step.other or "")]
+            if not all(pair) or pair[0] == pair[1]:
+                issues.append(f"{where}: expect_order needs two different texts.")
+            elif not (here and here.parent_id == start and pair in [[_norm(a), _norm(b)] for a, b in here.order]):
+                issues.append(f"{where}: this order of '{(step.value or '')[:40]}' and '{(step.other or '')[:40]}' "
+                              "was never observed after this action (unsupported assumption).")
+            elif not acted:
+                issues.append(f"{where}: nothing happened before checking the order.")
+            continue
+
         if step.action == "expect_no_text":
             # Absence is evidence only for text the case's first screen showed and the screen reached did not.
             text = _norm(step.value or "")
             here = screens_by_id.get(current or "")
             if not text:
                 issues.append(f"{where}: text to be absent is empty.")
+            elif here and here.parent_id in visited and text in {_norm(t) for t in here.disappeared}:
+                pass  # observed: shown on a screen this case passed through and gone after this exact action
             elif not start or text not in _text_corpus([screens_by_id[start]]):
                 issues.append(f"{where}: the case's first screen never showed '{step.value[:60]}', so its absence "
                               "proves nothing.")
@@ -249,7 +295,12 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
         if not el:
             issues.append(f"{where}: unknown element '{step.element_id}'.")
             continue
-        on_screen = current not in (None, UNKNOWN) and el.id.startswith(current + "-")
+        # A state is the same page with something opened: a control of that page may be used again there,
+        # but only where exploration observed what doing so leads to (e.g. a second click that collapses).
+        observed_next = state_after(screens, current, el.id, step.action,
+                                    None if step.action == "click" else step.value) \
+            if step.action in _ACTIONS and current not in (None, UNKNOWN) else None
+        on_screen = current not in (None, UNKNOWN) and (el.id.startswith(current + "-") or bool(observed_next))
         if not on_screen and not el.global_nav:
             if current is None:
                 issues.append(f"{where}: the screen reached by the previous step was not explored.")
@@ -273,7 +324,9 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
             if el.writes:
                 wrote = True
                 pending_write = f"'{el.label}'"
-            if el.kind == "button" and el.form_method == "get" and el.form_action:
+            if observed_next and not el.id.startswith((current or "") + "-"):
+                current = observed_next
+            elif el.kind == "button" and el.form_method == "get" and el.form_action:
                 current = _after_get_form(el, screens, last_fill, elements)
             elif el.target_screen_id and template_sibling(el, screens_by_id.get(el.target_screen_id)):
                 current = None  # same template, different item: that page itself was not explored
@@ -305,6 +358,20 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
                 issues.append(f"{where}: '{el.label}' is not a select.")
             elif el.options and step.value not in el.options:
                 issues.append(f"{where}: option '{step.value}' does not exist.")
+            else:
+                current = state_after(screens, current, el.id, "select", step.value) or current
+        elif step.action == "press":
+            if step.value not in PRESS_KEYS:
+                issues.append(f"{where}: key {step.value!r} is not allowed.")
+            elif el.disabled:
+                issues.append(f"{where}: '{el.label}' was observed disabled.")
+            else:
+                current = state_after(screens, current, el.id, "press", step.value) or current
+        elif step.action == "blur":
+            if el.kind not in _FILLABLE:
+                issues.append(f"{where}: '{el.label}' cannot lose focus as a field.")
+            else:
+                current = state_after(screens, current, el.id, "fill", last_fill.get(el.id)) or current
         elif step.action == "check":
             if el.kind not in ("checkbox", "radio"):
                 issues.append(f"{where}: '{el.label}' is not a checkbox/radio.")
@@ -331,8 +398,11 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
             elif step.action == "expect_enabled" and el.disabled:
                 issues.append(f"{where}: '{el.label}' was observed disabled (unsupported assumption).")
         elif step.action == "expect_value":
+            here = screens_by_id.get(current or "")
             if el.kind not in _VALIDATABLE:
                 issues.append(f"{where}: '{el.label}' has no value.")
+            elif here is not None and here.value_changes.get(el.id) == step.value:
+                pending_write = None  # a value the page itself changed (e.g. a quantity stepper), as observed
             elif last_fill.get(el.id) != step.value:
                 issues.append(f"{where}: expect_value must check a value this case entered or selected.")
         elif step.action == "expect_number":

@@ -21,6 +21,7 @@ def generate(
     designer: GeminiDesigner | None,
     progress: Callable[[str], None] | None = None,
     stats: dict | None = None,
+    coverage: str = "standard",
 ) -> tuple[list[Screen], list[TestCase], list[str]]:
     """Return (screens with names/purposes, accepted test cases, warnings)."""
     report = progress or (lambda _m: None)
@@ -43,9 +44,11 @@ def generate(
         report(f"Rule-based cases for {screen.id} {screen.path}")
         if not screen.purpose:
             screen.purpose = "Page could not be loaded." if screen.error else ""
-        drafts += [(screen.id, d, "heuristic") for d in heuristics.cases_for_screen(screen, start_id, screens)]
+        cap = 200 if coverage == "full" else heuristics.MAX_CASES_PER_SCREEN
+        drafts += [(screen.id, d, "heuristic") for d in heuristics.cases_for_screen(screen, start_id, screens, cap)]
     drafts += [(sid, d, "heuristic") for sid, d in heuristics.search_cases(screens, start_id)]
     drafts += [(sid, d, "heuristic") for sid, d in heuristics.filter_cases(screens)]
+    drafts += [(sid, d, "heuristic") for sid, d in heuristics.effect_cases(screens)]
 
     repairs: list[str] = []
     duplicates: list[dict] = []

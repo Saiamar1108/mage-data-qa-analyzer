@@ -54,6 +54,24 @@ describe('New run form', () => {
     expect(post.write_scope).toEqual(['/cart/*'])
   })
 
+  it('test-environment mode needs the explicit confirmation and sends no write scope', async () => {
+    const calls: { url: string; body?: unknown }[] = []
+    mockFetch(backend, calls)
+    window.location.hash = '#/new'
+    render(<App />)
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/config')).toBe(true))
+    fireEvent.click(screen.getByLabelText(/Test environment: add, edit, delete own test data/))
+    fireEvent.click(screen.getByText('Start exploration'))
+    expect(await screen.findByText(/confirm that this site is a test environment/)).toBeTruthy()
+    expect(calls.some((c) => c.url === '/api/runs' && c.body)).toBe(false)
+
+    fireEvent.click(screen.getByLabelText(/This site is a test environment/))
+    fireEvent.click(screen.getByText('Start exploration'))
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/runs' && c.body)).toBe(true))
+    const post = calls.find((c) => c.url === '/api/runs' && c.body)!.body as Record<string, unknown>
+    expect(post).toMatchObject({ write_mode: 'test_env', test_env_confirmed: true, write_scope: [] })
+  })
+
   it('shows backend validation errors instead of failing silently', async () => {
     mockFetch({
       ...backend,

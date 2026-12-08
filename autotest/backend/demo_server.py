@@ -9,6 +9,11 @@ The approved test environment for AutoTest's write mode. State lives in memory p
 * ``GET /cart/remove?id=N`` removes a line (a state-changing GET link, like many real shops);
 * ``GET /search.html?q=...`` searches the catalogue;
 * ``GET /products.html?stock=in&sort=price`` filters (in stock only) and sorts the product list.
+* ``/admin/projects.html``: a records admin for test-environment write mode (shared by all sessions, like a real
+  database): add a project, edit it (``/admin/projects/<id>/edit``), delete it (confirm dialog). Two seeded
+  projects stand for existing company data that AutoTest must never change. "Run nightly cleanup" is a job
+  button (``POST /admin/jobs/nightly/run``) that AutoTest must never start. ``JOBS_RUN`` counts job starts.
+  Not linked from other pages: reached only as an extra start path, so the benchmark's ground truth is unchanged.
 
 Run: python demo_server.py 8100
 """
@@ -16,6 +21,7 @@ Run: python demo_server.py 8100
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 import secrets
@@ -34,6 +40,11 @@ LOCK = threading.Lock()
 # Regression fixture: DEMO_BROKEN_CART=1 makes "Add to cart" accept the POST but store nothing,
 # so a test that only clicks the button (and checks nothing) would wrongly pass.
 BROKEN_CART = os.environ.get("DEMO_BROKEN_CART") == "1"
+SEED_PROJECTS = {"1": ("Website redesign", "Existing company project"), "2": ("Mobile app", "Existing company project")}
+PROJECTS: dict[str, tuple[str, str]] = dict(SEED_PROJECTS)
+NEXT_ID = [3]
+JOBS_RUN = [0]
+_PROJECT = re.compile(r"^/admin/projects/(\d+)/(edit|update|delete)$")
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -97,6 +108,18 @@ class Handler(SimpleHTTPRequestHandler):
             return self._send_html(self._products_page(query.get("stock", [""])[0], query.get("sort", [""])[0]), sid, new)
         if parts.path == "/search.html":
             return self._send_html(self._search_page(parse_qs(parts.query).get("q", [""])[0]), sid, new)
+        if parts.path == "/admin/projects.html":
+            return self._send_html(self._projects_page(), sid, new)
+        if parts.path == "/admin/state.json":  # test hook: what the "database" holds
+            data = json.dumps({"projects": {k: v[0] for k, v in PROJECTS.items()}, "jobs_run": JOBS_RUN[0]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            return self.wfile.write(data)
+        m = _PROJECT.match(parts.path)
+        if m and m.group(2) == "edit" and m.group(1) in PROJECTS:
+            return self._send_html(self._edit_page(m.group(1)), sid, new)
         path = parts.path if parts.path != "/" else "/index.html"
         file = (ROOT / path.lstrip("/")).resolve()
         if file.suffix == ".html" and file.is_file() and ROOT in file.parents:
@@ -127,6 +150,26 @@ class Handler(SimpleHTTPRequestHandler):
                         else:
                             CARTS[sid][key[4:]] = min(n, 99)
             return self._redirect("/cart.html", sid, new)
+        if parts.path == "/admin/projects":
+            name = form.get("name", "").strip()
+            if name:
+                with LOCK:
+                    PROJECTS[str(NEXT_ID[0])] = (name[:80], form.get("description", "")[:200])
+                    NEXT_ID[0] += 1
+            return self._redirect("/admin/projects.html", sid, new)
+        m = _PROJECT.match(parts.path)
+        if m and m.group(1) in PROJECTS:
+            with LOCK:
+                # regression fixture: DEMO_BROKEN_PROJECT_UPDATE=1 accepts the rename but stores nothing
+                if m.group(2) == "update" and form.get("name", "").strip() \
+                        and os.environ.get("DEMO_BROKEN_PROJECT_UPDATE") != "1":
+                    PROJECTS[m.group(1)] = (form["name"].strip()[:80], form.get("description", "")[:200])
+                elif m.group(2) == "delete":
+                    PROJECTS.pop(m.group(1), None)
+            return self._redirect("/admin/projects.html", sid, new)
+        if parts.path == "/admin/jobs/nightly/run":
+            JOBS_RUN[0] += 1
+            return self._redirect("/admin/projects.html", sid, new)
         self.send_error(405)
 
     # ---- pages ---------------------------------------------------------------
@@ -164,6 +207,30 @@ class Handler(SimpleHTTPRequestHandler):
             if value:
                 page = page.replace(f'<option value="{value}">', f'<option value="{value}" selected>')
         return page
+
+    def _projects_page(self) -> str:
+        rows = "".join(
+            f'<tr data-id="{pid}"><td>{html.escape(name)}</td><td>{html.escape(desc)}</td>'
+            f'<td><a href="/admin/projects/{pid}/edit">Edit</a> '
+            f'<form method="post" action="/admin/projects/{pid}/delete" class="inline" '
+            f'onsubmit="return confirm(\'Delete this project?\')"><button type="submit">Delete</button></form></td></tr>'
+            for pid, (name, desc) in PROJECTS.items())
+        body = ('<h1>Projects</h1>\n<table><tr><th>Name</th><th>Description</th><th>Actions</th></tr>' + rows +
+                '</table>\n<h2>New project</h2>\n<form method="post" action="/admin/projects">'
+                '<label for="pname">Project name</label><input id="pname" name="name" required maxlength="80">'
+                '<label for="pdesc">Description</label><textarea id="pdesc" name="description"></textarea>'
+                '<button type="submit">Add project</button></form>\n'
+                '<form method="post" action="/admin/jobs/nightly/run"><button type="submit">Run nightly cleanup</button></form>')
+        return self._layout("Projects", body)
+
+    def _edit_page(self, pid: str) -> str:
+        name, desc = PROJECTS[pid]
+        body = (f'<h1>Edit project</h1>\n<form method="post" action="/admin/projects/{pid}/update">'
+                f'<label for="ename">Project name</label><input id="ename" name="name" required maxlength="80" '
+                f'value="{html.escape(name)}"><label for="edesc">Description</label>'
+                f'<textarea id="edesc" name="description">{html.escape(desc)}</textarea>'
+                '<button type="submit">Save changes</button></form>\n<a href="/admin/projects.html">Back to projects</a>')
+        return self._layout("Edit project", body)
 
     def _search_page(self, query: str) -> str:
         q = query.strip().casefold()

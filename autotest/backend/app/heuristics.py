@@ -137,7 +137,8 @@ def _forms(screen: Screen) -> dict[str, list[Element]]:
 
 
 # ---- per-screen design -----------------------------------------------------------------
-def cases_for_screen(screen: Screen, start_screen_id: str, screens: list[Screen] | None = None) -> list[TestCaseDraft]:
+def cases_for_screen(screen: Screen, start_screen_id: str, screens: list[Screen] | None = None,
+                     max_cases: int = MAX_CASES_PER_SCREEN) -> list[TestCaseDraft]:
     screens = screens or [screen]
     name = screen.name or screen_name(screen)
     func = functionality_for(screen)
@@ -282,7 +283,7 @@ def cases_for_screen(screen: Screen, start_screen_id: str, screens: list[Screen]
                            (f" and shows its heading '{heading}'." if content else "."),
                            priority="P" if el.global_nav else "", functionality="Navigation",
                            evidence=f"Link '{el.label}' -> {target.path} followed during exploration."))
-    return cases if screen.id == start_screen_id else cases[:MAX_CASES_PER_SCREEN]
+    return cases if screen.id == start_screen_id else cases[:max_cases]
 
 
 def _number_boundaries(screen: Screen, el: Element, func: str) -> list[TestCaseDraft]:
@@ -548,4 +549,97 @@ def filter_cases(screens: list[Screen]) -> list[tuple[str, TestCaseDraft]]:
                                   f"'{removed[0]}'.", priority="P", functionality="Filter",
                                   evidence=f"Exploration loaded the '{via['value']}' result: '{removed[0]}' was listed "
                                            f"before and absent after.", data=[via["value"]])))
+    return out
+
+
+# ---- full coverage: one case per observed control effect -----------------------------------
+_FILTER_KINDS = ("checkbox", "radio", "select", "slider")
+
+
+def effect_cases(screens: list[Screen]) -> list[tuple[str, TestCaseDraft]]:
+    """Every control whose effect was observed during full-coverage exploration (a button, checkbox,
+    dropdown option, slider key or field input) gets a case that repeats exactly that action and checks
+    exactly what changed: text that appeared, text that disappeared, or a field value the page changed.
+    Controls whose effect was not observed, or that tried to write to the server, get no such case."""
+    by_id = {s.id: s for s in screens}
+    out: list[tuple[str, TestCaseDraft]] = []
+    for st in screens:
+        parent = by_id.get(st.parent_id or "")
+        if st.kind != "state" or len(st.entry) != 1 or parent is None or parent.kind != "page" or st.setup:
+            continue
+        if not (st.appeared or st.disappeared or st.value_changes or st.order):
+            continue
+        el = next((e for e in parent.elements if e.id == st.entry[0]), None)
+        if el is None or el.writes or el.destructive or el.disabled:
+            continue
+        action, value = st.trigger_action, st.trigger_value
+        if action == "select":
+            act = [TestStep(action="select", element_id=el.id, value=value)]
+            what = f"choosing '{value}' in '{el.label}'"
+        elif action == "press":
+            act = [TestStep(action="press", element_id=el.id, value=value)]
+            what = f"pressing {value} on '{el.label}'"
+        elif action == "fill":
+            act = [TestStep(action="fill", element_id=el.id, value=value or ""),
+                   TestStep(action="blur", element_id=el.id)]
+            what = f"leaving '{el.label}' empty" if not value else f"entering '{value}' in '{el.label}'"
+        else:
+            act = [TestStep(action="click", element_id=el.id)]
+            what = f"{'ticking' if el.kind in ('checkbox', 'radio') else 'clicking'} '{el.label}'"
+        checks: list[TestStep] = [TestStep(action="expect_text", value=t) for t in st.appeared[:2]]
+        checks += [TestStep(action="expect_no_text", value=t) for t in st.disappeared[:1]]
+        for eid, v in list(st.value_changes.items())[:1]:
+            changed = next((e for e in st.elements if e.id == eid), None)
+            if changed and changed.kind in ("input", "textarea", "select"):
+                checks.append(TestStep(action="expect_value", element_id=eid, value=v))
+        checks += [TestStep(action="expect_order", value=a, other=b) for a, b in st.order[:1]]
+        if not checks:
+            continue
+        if action == "fill":
+            category = "empty_input" if not value else "invalid_input"
+            func = functionality_for(parent)
+        elif el.kind in _FILTER_KINDS:
+            category, func = "functional", "Filter & sort"
+        else:
+            category, func = "state_transition", functionality_for(parent)
+        shown = [f"shows '{t}'" for t in st.appeared[:2]] + [f"hides '{t}'" for t in st.disappeared[:1]] + \
+            [f"sets '{next((e.label for e in st.elements if e.id == k), k)}' to {v!r}"
+             for k, v in list(st.value_changes.items())[:1]] + \
+            [f"shows '{a}' before '{b}'" for a, b in st.order[:1]]
+        title = f"{what[0].upper()}{what[1:]} {' and '.join(shown)}"[:200]
+        out.append((parent.id, _case(
+            title, category, [_goto(parent), *act, *checks],
+            f"After {what}, the page {', '.join(shown)}.",
+            functionality=func,
+            evidence=f"Observed during full-coverage exploration on {parent.path}: after {what}, "
+                     + "; ".join(shown) + ".",
+            data=[value] if value else None,
+        )))
+    out += _toggle_cases(screens, by_id)
+    return out
+
+
+def _toggle_cases(screens: list[Screen], by_id: dict[str, Screen]) -> list[tuple[str, TestCaseDraft]]:
+    """Collapse / expand: a control whose second click removed what its first click showed (observed)."""
+    out: list[tuple[str, TestCaseDraft]] = []
+    for again in screens:
+        first = by_id.get(again.parent_id or "")
+        page = by_id.get(first.parent_id or "") if first else None
+        if (again.kind != "state" or not again.disappeared or not first or first.kind != "state" or not page
+                or page.kind != "page" or first.entry != again.entry or len(again.entry) != 1):
+            continue
+        el = next((e for e in page.elements if e.id == again.entry[0]), None)
+        if el is None or el.writes or el.destructive or el.disabled:
+            continue
+        text = again.disappeared[0]
+        click = TestStep(action="click", element_id=el.id)
+        out.append((page.id, _case(
+            f"Clicking '{el.label}' again hides '{text}' (collapse / expand)"[:200], "state_transition",
+            [_goto(page), click, TestStep(action="expect_text", value=text), click,
+             TestStep(action="expect_no_text", value=text)],
+            f"The first click on '{el.label}' shows '{text}'; the second click hides it again.",
+            functionality=functionality_for(page),
+            evidence=f"Observed during full-coverage exploration on {page.path}: clicking '{el.label}' showed "
+                     f"'{text}' and clicking it again removed it.",
+        )))
     return out

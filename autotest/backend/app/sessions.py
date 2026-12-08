@@ -4,6 +4,9 @@ The user signs in (including OTP/MFA/SSO) in a *visible* Chromium window opened 
 running the backend. When they confirm in the dashboard, the browser's storage state (cookies +
 localStorage) is captured, encrypted with Fernet and written to disk with 0600 permissions.
 
+Or AutoTest signs in itself with a saved login credential (``credentials.py``): headless, no MFA. Such a
+session is signed in again at the start of every exploration and execution, so it does not expire mid-way.
+
 Session contents never leave this module except as a decrypted dict handed directly to Playwright
 (exploration) or a short-lived 0600 temp file outside the served data directory (execution).
 They are never sent to Gemini, logged, or returned by the API.
@@ -98,9 +101,12 @@ class SessionVault:
 
 
 class SessionManager:
-    def __init__(self, db_path: Path, vault: SessionVault, headless: bool = False) -> None:
+    def __init__(self, db_path: Path, vault: SessionVault, headless: bool = False, credentials=None,
+                 context_options: dict | None = None) -> None:
         self.db_path = db_path
         self.vault = vault
+        self.credentials = credentials  # credentials.CredentialStore, for automatic sign-in
+        self.context_options = context_options or {}
         self.headless = headless  # tests only; real logins are always headed
         self._events: dict[str, tuple[threading.Event, threading.Event]] = {}
         self._lock = threading.Lock()
@@ -151,6 +157,58 @@ class SessionManager:
                        (session_id, name, target.origin, target.url, _now(), _now(),
                         len(state.get("cookies", [])), len(state.get("origins", []))))
         return self.get(session_id)
+
+    # ---- automatic sign-in with a saved credential ----------------------------
+    def start_auto(self, credential_id: str, name: str | None = None) -> dict[str, Any]:
+        cred = self.credentials.get(credential_id) if self.credentials else None
+        if not cred or not cred["login_url"]:
+            raise SessionError("Credential not found, or it is not a login.")
+        session_id = uuid.uuid4().hex[:12]
+        with self._lock, self._conn() as db:
+            db.execute("INSERT INTO auth_sessions (id, name, origin, login_url, status, created_at, credential_id)"
+                       " VALUES (?, ?, ?, ?, 'starting', ?, ?)",
+                       (session_id, (name or cred["name"]).strip()[:60], cred["origin"], cred["login_url"], _now(),
+                        credential_id))
+        threading.Thread(target=self._auto_worker, args=(session_id, credential_id), daemon=True,
+                         name=f"signin-{session_id}").start()
+        return self.get(session_id)
+
+    def _sign_in(self, session_id: str, credential_id: str) -> None:
+        from .credentials import CredentialError
+
+        try:
+            state = self.credentials.sign_in(credential_id, self.context_options)
+        except (CredentialError, ValueError) as exc:
+            raise SessionError(f"Automatic sign-in failed: {exc}") from None
+        self.vault.save(session_id, state)
+        self._update(session_id, status="saved", saved_at=_now(), error=None,
+                     cookie_count=len(state.get("cookies", [])), origin_count=len(state.get("origins", [])))
+
+    def _auto_worker(self, session_id: str, credential_id: str) -> None:
+        try:
+            self._sign_in(session_id, credential_id)
+        except SessionError as exc:
+            self._update(session_id, status="failed", error=str(exc)[:300])
+        except Exception as exc:  # noqa: BLE001 - never include values in errors
+            log.warning("Automatic sign-in %s failed: %s", session_id, type(exc).__name__)
+            self._update(session_id, status="failed", error=f"Automatic sign-in failed: {type(exc).__name__}")
+
+    def refresh(self, session_id: str) -> bool:
+        """Sign in again with the session's credential before a run uses it. False when the session has no
+        credential (a manual login) or the credential was deleted: the saved cookies are used as they are.
+        Raises SessionError when signing in fails, so the run stops with the reason instead of exploring
+        signed out."""
+        meta = self.get(session_id)
+        if not meta or not meta.get("credential_id") or not self.credentials:
+            return False
+        if not self.credentials.get(meta["credential_id"]):
+            return False
+        try:
+            self._sign_in(session_id, meta["credential_id"])
+        except SessionError as exc:
+            self._update(session_id, error=str(exc)[:300])
+            raise
+        return True
 
     # ---- manual login --------------------------------------------------------
     def start(self, name: str, login_url: str, authorized: bool) -> dict[str, Any]:

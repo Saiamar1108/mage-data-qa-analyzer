@@ -72,7 +72,7 @@ export default function App() {
   const nav: { route: Route; label: string; icon: IconName; kbd?: string }[] = [
     { route: { page: 'overview' }, label: 'Overview', icon: 'grid' },
     { route: { page: 'new' }, label: 'New run', icon: 'plus', kbd: 'N' },
-    { route: { page: 'sessions' }, label: 'Login sessions', icon: 'lock' },
+    { route: { page: 'sessions' }, label: 'Logins & credentials', icon: 'lock' },
   ]
 
   return (

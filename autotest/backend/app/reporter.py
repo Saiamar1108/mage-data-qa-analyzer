@@ -35,7 +35,7 @@ def _bucket(rows: list[tuple[TestCase, TestResult]]) -> dict[str, int]:
 
 def summarize(screens: list[Screen], cases: list[TestCase], results: list[TestResult], *,
               all_cases: list[TestCase] | None = None, generation_stats: dict | None = None,
-              duration_s: float = 0.0, write_scope: list[str] | None = None,
+              duration_s: float = 0.0, write_scope: list[str] | None = None, write_mode: str = "",
               history: list[dict] | None = None) -> dict[str, Any]:
     by_case = {r.test_case_id: r for r in results}
     executed = [(c, by_case[c.id]) for c in cases if c.id in by_case]
@@ -78,7 +78,8 @@ def summarize(screens: list[Screen], cases: list[TestCase], results: list[TestRe
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "mode": "approved writes" if write_scope else "read-only", "write_scope": write_scope or [],
+        "mode": "test environment (own autotest-… records only)" if write_mode == "test_env" else
+        "approved writes" if write_scope else "read-only", "write_scope": write_scope or [],
         "generated_cases": len(all_cases),
         "approved_cases": sum(c.status == ReviewStatus.APPROVED for c in all_cases),
         "rejected_in_review": sum(c.status == ReviewStatus.REJECTED for c in all_cases),

@@ -17,7 +17,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import codegen, executor, explorer, generator, reporter
+from . import codegen, connections, executor, explorer, generator, lifecycle, reporter
 from .ai import GeminiDesigner, estimate_cost
 from .config import Settings
 from .db import Store
@@ -26,6 +26,7 @@ from .logs import run_id_var
 from .models import ReviewStatus, RunStage
 from .safety import validate_target, validate_write_scope
 from .sessions import SessionManager
+from .steps import accept_drafts
 
 log = logging.getLogger(__name__)
 
@@ -115,10 +116,21 @@ class Pipeline:
     # ---- stage 1-3: explore + generate ---------------------------------------
     def start(self, url: str, authorized: bool, ai_mode: str, max_screens: int | None, background: bool = True,
               session_id: str | None = None, write_scope: list[str] | None = None,
-              seed_paths: list[str] | None = None) -> int:
+              seed_paths: list[str] | None = None, coverage: str = "standard", write_mode: str | None = None,
+              test_env_confirmed: bool = False) -> int:
         target = validate_target(url, authorized)  # raises UnsafeTargetError
         scope = validate_write_scope(write_scope)  # raises UnsafeTargetError for checkout/payment/etc.
-        if scope and not authorized and not target.is_local:
+        mode = write_mode or ("scope" if scope else "read_only")
+        if mode not in ("read_only", "scope", "test_env"):
+            raise ValueError("write_mode must be read_only, scope or test_env.")
+        if mode == "scope" and not scope:
+            raise ValueError("Approved write paths mode needs at least one path pattern.")
+        if mode != "scope":
+            scope = []
+        if mode == "test_env" and not test_env_confirmed:
+            raise ValueError("Test-environment mode needs the confirmation that this site is a test environment "
+                             "where AutoTest may create, edit and delete its own autotest-… records.")
+        if mode != "read_only" and not authorized and not target.is_local:
             raise ValueError("Approved write mode needs the authorization confirmation.")
         seeds = [p.strip() for p in (seed_paths or []) if p and p.strip().startswith("/")][:10]
         if ai_mode == "gemini" and not self.settings.gemini_configured:
@@ -127,11 +139,15 @@ class Pipeline:
             if not self.sessions:
                 raise ValueError("Sessions are not available.")
             self.sessions.usable(session_id, target.origin)  # raises SessionError (a ValueError-like)
-        limit = max(1, min(max_screens or self.settings.max_screens, self.settings.max_screens))
+        if coverage not in ("standard", "full"):
+            raise ValueError("coverage must be 'standard' or 'full'.")
+        cap = self.settings.max_screens_full if coverage == "full" else self.settings.max_screens
+        limit = max(1, min(max_screens or cap, cap))
         if background and self.queue.stats()["queued"] >= self.queue.max_queued:
             raise QueueFull("The job queue is full; try again when some runs have finished.")
         run_id = self.store.create_run(target.url, ai_mode, limit, session_id,
-                                       {"write_scope": scope, "seed_paths": seeds})
+                                       {"write_scope": scope, "write_mode": mode, "seed_paths": seeds,
+                                        "coverage": coverage})
         if background:
             try:
                 self._enqueue(run_id, "discover", None, "Waiting for a worker to explore the site")
@@ -150,13 +166,19 @@ class Pipeline:
         state, login_url, explore_warnings = None, None, []
         if run.get("session_id"):
             meta = self.sessions.usable(run["session_id"], target.origin)
+            if self.sessions.refresh(run["session_id"]):
+                progress("Signed in with the saved credential")
             state, login_url = self.sessions.vault.load(run["session_id"]), meta["login_url"]
         screens = explorer.explore(target.url, target.origin, self.run_dir(run_id) / "screens",
                                    max_screens=run["max_screens"], nav_timeout_ms=self.settings.nav_timeout_ms,
                                    progress=progress, storage_state=state, login_url=login_url,
                                    warnings=explore_warnings, write_scope=run["options"].get("write_scope") or [],
                                    seed_paths=run["options"].get("seed_paths") or [],
-                                   context_options=self.settings.context_options())
+                                   context_options=self.settings.context_options(),
+                                   coverage=run["options"].get("coverage") or "standard",
+                                   write_mode=run["options"].get("write_mode") or "read_only",
+                                   time_budget_s=self.settings.explore_time_full_s
+                                   if run["options"].get("coverage") == "full" else explorer.DEFAULT_TIME_BUDGET_S)
         del state
         self.store.save_screens(run_id, screens)
         if not screens:
@@ -168,17 +190,76 @@ class Pipeline:
         checkpoint.check()
         gen_progress = checkpoint.wrap(lambda m: self.store.set_stage(run_id, RunStage.GENERATING, m))
         gen_stats: dict = {}
-        screens, cases, warnings = generator.generate(screens, designer, gen_progress, stats=gen_stats)
+        screens, cases, warnings = generator.generate(screens, designer, gen_progress, stats=gen_stats,
+                                                      coverage=run["options"].get("coverage") or "standard")
         if gen_stats.get("gemini"):
             gen_stats["gemini"]["cost"] = estimate_cost(gen_stats["gemini"])
         checkpoint.check()
+        drafts = lifecycle.cases(screens)  # test-environment mode: observed add/edit/delete of own records
+        if drafts:
+            start = max((int(c.id[3:]) for c in cases if c.id[3:].isdigit()), default=0) + 1
+            added, rejected = accept_drafts(drafts, screens, start_index=start)
+            cases += added
+            warnings += [f"Rejected: {r}" for r in rejected]
+        forms = connections.detect(screens)
+        if forms and self.sessions and self.sessions.credentials:
+            connections.auto_link(forms, self.sessions.credentials.list())
+            for form in forms:
+                if form.credential_id:
+                    added, rejected = self.connection_cases(form, screens, cases)
+                    cases += added
+                    warnings += [f"Rejected: {r}" for r in rejected]
         self.store.save_screens(run_id, screens)
         self.store.save_test_cases(run_id, cases)
+        self.store.set_connections(run_id, [f.model_dump() for f in forms])
         self.store.set_summary(run_id, {"generation_warnings": warnings, "exploration_warnings": explore_warnings,
                                         "generation_stats": gen_stats})
         log.info("run=%s stage=generated screens=%d cases=%d", run_id, len(screens), len(cases))
         self.store.set_stage(run_id, RunStage.AWAITING_REVIEW,
                              f"{len(screens)} screens, {len(cases)} test cases ready for review")
+
+    # ---- connection forms: saved details linked by name or by a person ---------------
+    def connection_cases(self, form: "connections.ConnectionForm", screens, existing) -> tuple[list, list[str]]:
+        """Cases for a linked connection form, numbered after the run's existing cases."""
+        cred = self.sessions.credentials.get(form.credential_id) if form.credential_id else None
+        if not cred:
+            form.case_ids = []
+            return [], []
+        drafts = [(form.screen_id, d, "connection") for d in connections.cases(form, screens, cred["name"])]
+        start = max((int(c.id[3:]) for c in existing if c.id[3:].isdigit()), default=0) + 1
+        added, rejected = accept_drafts(drafts, screens, start_index=start)
+        form.case_ids = [c.id for c in added]
+        return added, rejected
+
+    def link_connection(self, run_id: int, key: str, credential_id: str | None) -> dict:
+        """Link (or unlink, with None) a saved credential to one of the run's connection forms. The form's
+        previous connection cases are removed and new ones added for review."""
+        run = self.store.get_run(run_id)
+        forms = [connections.ConnectionForm(**f) for f in run.get("connections") or []]
+        form = next((f for f in forms if f.key == key), None)
+        if not form:
+            raise KeyError(key)
+        if form.case_ids:
+            self.store.delete_test_cases(run_id, form.case_ids)
+        form.credential_id, form.mapping, form.linked_by, form.case_ids = None, {}, None, []
+        added: list = []
+        if credential_id:
+            cred = self.sessions.credentials.get(credential_id) if self.sessions and self.sessions.credentials else None
+            if not cred:
+                raise ValueError("Credential not found.")
+            if cred.get("login_url"):
+                raise ValueError("That is a login, not connection details.")
+            mapping, missing = connections.match(form, cred)
+            if missing:
+                raise ValueError(f"'{cred['name']}' has no field for: {', '.join(missing)}. Edit it to add "
+                                 "them, or save new details for this form.")
+            form.credential_id, form.mapping, form.linked_by = credential_id, mapping, "user"
+            screens = self.store.get_screens(run_id)
+            added, _ = self.connection_cases(form, screens, self.store.get_test_cases(run_id))
+            for case in added:
+                self.store.upsert_test_case(run_id, case)
+        self.store.set_connections(run_id, [f.model_dump() for f in forms])
+        return {"form": form.model_dump(), "added_cases": [c.id for c in added]}
 
     # ---- stage 4-6: build + execute + report ---------------------------------
     def execute(self, run_id: int, background: bool = True) -> None:
@@ -206,7 +287,9 @@ class Pipeline:
         suite = codegen.build_suite(approved, screens, target.origin, base / "tests")
 
         scope = run["options"].get("write_scope") or []
-        mode = f"approved write mode ({', '.join(scope)})" if scope else "read-only mode"
+        write_mode = run["options"].get("write_mode") or ("scope" if scope else "read_only")
+        mode = ("test-environment mode (own autotest-… records only)" if write_mode == "test_env" else
+                f"approved write mode ({', '.join(scope)})" if scope else "read-only mode")
         self.store.set_stage(run_id, RunStage.EXECUTING, f"Running {len(approved)} tests in headless Chromium, {mode}")
         index = json.loads((suite / "index.json").read_text()) if (suite / "index.json").exists() else {}
         started = time.monotonic()
@@ -214,13 +297,22 @@ class Pipeline:
             extra_env = dict(self.settings.browser_env())
             if run.get("session_id"):
                 self.sessions.usable(run["session_id"], target.origin)
+                self.sessions.refresh(run["session_id"])  # a fresh sign-in, not cookies from the exploration
                 state_file = stack.enter_context(
                     self.sessions.vault.temp_file(run["session_id"], self.settings.data_dir / "tmp"))
                 extra_env["AUTOTEST_STORAGE_STATE"] = str(state_file)
-            results, _ = executor.execute(suite, approved, timeout_s=self.settings.exec_timeout_s,
+            forms = [connections.ConnectionForm(**f) for f in run.get("connections") or []]
+            if forms and self.sessions and self.sessions.credentials:
+                # only the credentials linked to this run, and only into the test process
+                extra_env.update(connections.environment(forms, self.sessions.credentials.values))
+            timeout_s = self.settings.exec_timeout_s
+            if run["options"].get("coverage") == "full":  # hundreds of cases: allow ~8 s each
+                timeout_s = max(timeout_s, 60 + 8 * len(approved))
+            results, _ = executor.execute(suite, approved, timeout_s=timeout_s,
                                           action_timeout_ms=self.settings.action_timeout_ms,
                                           nav_timeout_ms=self.settings.nav_timeout_ms, extra_env=extra_env,
-                                          write_scope=scope, origin=target.origin, script_index=index,
+                                          write_scope=scope, write_mode=write_mode, origin=target.origin,
+                                          script_index=index,
                                           cancel=checkpoint.event)
         checkpoint.check()  # cancelled while the tests ran: partial results are discarded, not saved
         elapsed = round(time.monotonic() - started, 1)
@@ -231,7 +323,7 @@ class Pipeline:
         all_cases = self.store.get_test_cases(run_id)
         summary = reporter.summarize(screens, approved, results, all_cases=all_cases,
                                      generation_stats=previous.get("generation_stats") or {},
-                                     duration_s=elapsed, write_scope=scope,
+                                     duration_s=elapsed, write_scope=scope, write_mode=write_mode,
                                      history=previous.get("execution_history") or [])
         for key in ("generation_warnings", "exploration_warnings", "generation_stats"):
             summary[key] = previous.get(key, [])

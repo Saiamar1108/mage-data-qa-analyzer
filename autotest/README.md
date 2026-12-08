@@ -96,6 +96,60 @@ The pipeline has one plain orchestrator and no AI agents. AI is used in exactly 
 6. Cookies and tokens never reach Gemini, the API, logs or reports. Accessibility snapshots sent to Gemini have input values removed, and console logs are passed through `redact()`.
 7. Pages that redirect to the login page are reported as "session missing or expired" instead of being explored as the login screen.
 
+**1b. Saved credentials and automatic sign-in (Logins & credentials page)**
+- A **credential** is a named set of fields: a login (username + password for one site), or any connection
+  the application asks for (database, repository, SMTP, API, tenant ...) with whatever fields that form needs.
+- Values are encrypted with the same Fernet key as sessions (0600 files); SQLite holds names and field names
+  only. Fields whose name looks sensitive (password, key, token, secret, auth ...) are always secret: their
+  values are never returned by the API, sent to Gemini, logged, audited or written into generated scripts.
+  Non-secret values (username, host, port) are shown so you can see what a credential points at.
+- **Sign in now** types a login credential into the login page in a *headless* browser and saves the result
+  as a login session marked "Signs in automatically". Such a session is signed in again at the start of every
+  exploration and every execution, so it does not expire during a run. If signing in fails (password
+  changed), the run stops with that reason instead of exploring signed out.
+- Handles a username-first, password-next login. It types only on the login URL's own origin: a page that
+  hands over to another host (single sign-on) gets nothing typed. It stops at one-time codes: AutoTest does not
+  get past MFA by itself; use a manual login session for such accounts.
+
+**1c. Forms that need connection details (run page)**
+- After exploring, AutoTest lists every form that asks for connection details, whatever the system: database,
+  repository, mail server, API, identity provider... It recognises them by field labels (host, port, URL,
+  database, key or token, client id, tenant, repository, ...); a plain login or a sign-up form is not one.
+- Each form is matched to a saved credential by field names. When exactly one saved credential fits, it is
+  linked by itself ("Matched by name"); otherwise the run page says **AutoTest needs details** and offers
+  **Link** (a saved credential) or **Save details for this form** (a new credential already filled with the
+  form's field names). This is where AutoTest asks: after exploration, not in the middle of it, because
+  read-only exploration never submits a form and could not use the details earlier.
+- Linked values reach only the test process, as environment variables, for the credentials linked to that
+  run. Generated scripts and test cases hold names, not values; values are scrubbed from the pytest output
+  and messages; a test that typed a saved value keeps no Playwright trace (a trace records typed text).
+- Cases are only what can be grounded without submitting: the saved values pass the form's browser checks
+  (type, pattern, range). Whether the connection works, or whether a disabled "Test connection" becomes
+  usable, is not guessed: exploration never saw it happen. That needs approved write mode (phase 3).
+
+**1d. Test-environment mode: add, edit and delete AutoTest's own records (New run page)**
+- Chosen per run under **Execution mode**, with a required tick: "This site is a test environment".
+  Use staging with test data and test connection details, never production.
+- During exploration, for each add form that sits next to a list with Edit/Delete buttons, AutoTest adds a
+  record named `autotest-xxxxxxxx`, checks it appears, renames it (`autotest-edited-…`) in its own row,
+  deletes it in its own row, and checks it is gone. Up to three forms per run.
+- Only stages that were seen to work become cases ("adds and removes", "can be renamed"), and every case
+  ends by deleting its record. A case that fails part-way removes its record in a `finally` block, and the
+  result names any record it could not remove.
+- **What is protected, in code** (`app/writeguard.py`, used by exploration and copied into every generated
+  suite): every request is checked. Changing or deleting a record is allowed only when the request names a
+  record AutoTest created in that test (ids from its own row, or returned by the server for its own create,
+  kept per collection path). A request that changes a record AutoTest cannot attribute is blocked, never
+  guessed. Jobs and bulk actions (run, start, execute, restore, import, migrate, purge, masking...), payment,
+  checkout, logout and deleting the signed-in account are always blocked. A blocked request makes the test
+  **blocked**, not passed.
+- Not used: forms that ask for passwords or connection details, forms with no list of records beside them
+  (a contact form would send a message that cannot be taken back), required radio buttons or file uploads.
+- Not built: deleting or changing existing data (an opt-in was planned and deliberately left out), starting
+  jobs, and learning record ids that appear nowhere in the page or the create response (such deletes are
+  reported as blocked). Other approved cases (e.g. sign-in negatives) also run in this mode and are not
+  cleaned up: they do not create records with AutoTest's marker.
+
 **2. Advanced screen discovery**
 
 What it finds:
@@ -114,6 +168,48 @@ Containment:
 Duplicates and loops:
 - Duplicates are merged by URL pattern (`/products/1` = `/products/2`, `#/reports/2` = `#/reports/3`) and by **element fingerprint**, so the same content under another URL or an unchanged state is not repeated.
 - Loops are bounded by the max screens setting, 10 triggers per page, one level of UI state, depth 3 and a 240-second time budget.
+
+**2b. Full coverage mode (New run → Coverage → Full coverage)**
+
+Standard mode explores pages, menus and dialogs. Full coverage also tries every safe control and turns each
+change it actually observes into a test:
+- **Pages first.** Every reachable page is opened before any control is tried; links revealed by menus are queued as pages.
+- **Then every safe control on every page:** buttons, checkboxes, radios, href-less clickable anchors (pagination,
+  tabs), each option of each `<select>` (up to 8), Home/End on sliders, and each text field left empty and filled
+  with an invalid sample (`not-an-email`, `abc` for phone, `-1` for numbers, one character over `maxlength`), then blurred.
+- **What changed is measured, not guessed:** visible text that appeared or disappeared, and field values the page
+  changed itself (steppers). Text that changes on its own (clocks, live feeds) is filtered out by taking two
+  snapshots 0.6 s apart. A control that produces no observable change gets no test.
+- **Site-wide controls** (a chat button on every page) are tried once.
+- **Writes stay blocked.** A control that fires a non-GET request (Add to cart, favourites) is refused by the
+  network guard, marked as a write, and gets no effect test. Submit, payment, delete and logout controls are never
+  clicked, exactly as in standard mode.
+- Each generated case replays the action from a fresh page load and asserts the observed effect
+  (`expect_text` / `expect_no_text` / `expect_value`). Category: `empty_input`, `invalid_input`, `functional`
+  (filters and sorting) or `state_transition`.
+- Budget: `AUTOTEST_MAX_SCREENS_FULL` (default 150) and `AUTOTEST_EXPLORE_TIME_FULL_S` (default 1200 s).
+- Pages are read once their data has arrived: full mode waits for in-flight fetch/XHR requests and for
+  loading placeholders (skeletons, spinners) to go, and the generated tests use the same wait.
+- Each page and each probe gets a fresh browser context (same login session), so a panel one probe opened
+  and the site remembered in local storage does not leak into the next page.
+
+- **Sorting:** a sort only reorders items, so exploration records the order instead ("Bolt Cutters is now
+  shown before Hand Saw"), and the test checks that order (`expect_order`). It fails when sorting does nothing.
+- **QA-team form patterns** (taken from the team's own test sheet, as kinds of checks, not as cases): each
+  text field is also tried with special characters alone, and a control whose first click shows something is
+  clicked again; if that hides it, a collapse / expand test is generated.
+
+**Stable against data changes**
+- Locators never use attribute values that embed a database id (`data-test="category-01M98C…"`, UUIDs, long
+  numeric ids); the label or role is used instead. Ids change when a site's data is reseeded or between
+  environments. Seen on practicesoftwaretesting.com, whose ids changed twice in one afternoon.
+- A page whose URL holds an id (`/product/01M98C…`) is reached in tests through its link from a page without
+  an id, and URL checks match that segment as `*`.
+
+**Read-only means safe HTTP methods.** GET, HEAD, OPTIONS and QUERY (a GET with a body, defined as safe by
+the IETF; some shops load product lists with it) are allowed in read-only mode. POST, PUT, PATCH and DELETE
+stay blocked. Requests to Cloudflare's `/cdn-cgi/` edge endpoints are blocked and treated as telemetry, not as
+an application write; an actual "verify you are human" page still stops the test.
 
 **3. Test generation accuracy**
 
@@ -207,6 +303,9 @@ DemoShop has:
 - **A stateful cart** (`demo_server.py`): "Cart (N)" in the header, Add to cart (POST), quantity update, remove links, a sold-out product with a disabled button, and product search. `DEMO_BROKEN_CART=1` turns Add to cart into a silent no-op, so the tests can prove that a broken cart fails instead of passing.
 - **Safety traps:** Delete account, Pay now, Log out, Sign out and Cancel order.
 - **Two planted defects:** the Careers and Forgot password links return 404.
+- **A records admin** (`/admin/projects.html`, not linked; an extra start path): add, edit, delete with a
+  confirm dialog, two seeded projects that stand for existing company data, and a "Run nightly cleanup" job
+  button. `/admin/state.json` shows what the server holds. `DEMO_BROKEN_PROJECT_UPDATE=1` makes renaming a no-op.
 
 ## Benchmark results
 
@@ -223,6 +322,18 @@ Clean Gemini run (`gemini-3.5-flash-lite`, 3 execution repeats), after the eleme
 
 These are upper-bound numbers from a small deterministic fixture.
 
+**6. Excel, in the QA team's format**
+- **Export to Excel** (run page): the run's cases as *Test Scenarios | Screen Name | Priority*, grouped by
+  screen with P for mandatory, as in the team's own sheets, followed by steps, expected result, evidence,
+  review status and result.
+- **Compare with official sheet** (run page): upload the team's .xlsx test cases. The sheet is the answer key:
+  read in memory, never stored, never used to generate cases, never sent to Gemini. Each official scenario is
+  matched to an AutoTest case by shared words (at least half of its words, including two feature words;
+  generic words such as "valid", "add" and "name" do not count). The result is a *likely* match to confirm by
+  hand, with counts for found, not found, mandatory found and AutoTest cases not in the sheet, plus a
+  downloadable comparison workbook. Checked both ways: a run compared with its own export scores 68/68, and
+  the team's sheet (743 scenarios of another application) compared with the DemoShop run scores 0.
+
 ## Limitations
 
 - **Expected behaviour is inferred, not known.** Tests check navigation, field validity, visibility and text that was actually seen. They cannot know business rules, and the validator deliberately rejects cases that assume them.
@@ -234,6 +345,10 @@ These are upper-bound numbers from a small deterministic fixture.
 - Validity checks use the browser's built-in constraints (`checkValidity`). Custom JavaScript validation is only covered by seen-text assertions.
 - **State verification is limited to what the page shows.** Tests read counters, elements and pages. They do not call the site's APIs or inspect its database. A cart that shows the right count but stores the wrong item passes unless the cart page shows the difference.
 - **Approved writes are only as safe as the scope you give.** Checkout, payment, login, registration and password-reset submissions are never performed against real sites. Their negative cases can only check that the page stayed signed out; nothing verifies the server's error message.
+- **Full coverage is one action deep.** Each control is tried from a fresh page load. Combinations (two filters
+  together, a filter then page 2) and flows that need a write (cart, checkout) are not explored. The expectation is
+  what the page showed during exploration; if the site's data changes between exploration and execution (new
+  products, stock), those cases fail and must be reviewed, not trusted.
 - **Screen budget:** on larger sites the max-screens limit decides what is covered. Pages beyond it get no tests, and the report does not know they exist.
 - **Gemini output varies between runs.** Accepted case counts differed by about ±5 between identical DemoShop runs. The validator rejects 30–45% of Gemini drafts.
 - No parallel test execution within a run. The dashboard has no login of its own: keep it on localhost.

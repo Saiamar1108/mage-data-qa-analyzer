@@ -6,6 +6,10 @@ import { Badge, Button, Callout, Card, EmptyState, Icon, LevelBadge, Modal, Outc
 
 type StatusFilter = 'all' | Review
 
+const SOURCE_LABEL: Record<string, string> = {
+  gemini: 'Gemini', heuristic: 'Rule-based', manual: 'Manual', connection: 'Saved details', lifecycle: 'Test environment',
+}
+
 export function Cases({ run, reload, disabled, onExecuted }: { run: RunDetail; reload: () => Promise<void> | void; disabled: boolean; onExecuted: () => void }) {
   const toast = useToast()
   const [screen, setScreen] = useState('all')
@@ -26,7 +30,7 @@ export function Cases({ run, reload, disabled, onExecuted }: { run: RunDetail; r
     && (status === 'all' || c.status === status)
     && (!q || `${c.id} ${c.title} ${c.category} ${c.expected_result}`.toLowerCase().includes(q)))
   const writes = run.test_cases.filter((c) => c.requires_writes).length
-  const readOnly = !run.options?.write_scope?.length
+  const readOnly = !run.options?.write_scope?.length && run.options?.write_mode !== 'test_env'
   const approved = run.test_cases.filter((c) => c.status === 'approved').length
   const mandatory = run.test_cases.filter((c) => c.priority === 'P')
   const canEdit = !disabled && ['awaiting_review', 'completed', 'failed'].includes(run.stage)
@@ -133,7 +137,7 @@ function CaseRow(props: {
           {c.functionality && <span>{c.functionality}</span>}
           <span>{c.category.replace(/_/g, ' ')}</span>
           {c.severity && <span>severity {c.severity}</span>}
-          <span>{c.source === 'gemini' ? 'Gemini' : 'Rule-based'}</span>
+          <span>{SOURCE_LABEL[c.source] ?? 'Rule-based'}</span>
           <span>{c.steps.length} steps</span>
         </div>
         {open && (

@@ -20,6 +20,9 @@ export interface Screen {
   template?: string; canonical?: string | null
   setup?: { screen_id: string; element_id: string }[]
   via?: { form_action: string; value: string; kind: 'results' | 'no-results'; field_label?: string } | null
+  // test-environment mode: the add -> edit -> delete flow observed with AutoTest's own record
+  lifecycle?: { list_path: string; created: boolean; edit: { name: string; save: string } | null
+    delete: { name: string; confirm?: string | null } | null; left_behind: string[]; blocked: string[] } | null
 }
 
 export interface Step {
@@ -89,12 +92,31 @@ export interface AuthSession {
   id: string; name: string; origin: string; login_url: string
   status: 'starting' | 'waiting_for_user' | 'saved' | 'cancelled' | 'failed'
   error?: string | null; created_at: string; saved_at?: string | null; cookie_count?: number | null
+  /** Set when AutoTest signs in itself with a saved credential (it signs in again before every run). */
+  credential_id?: string | null
 }
+
+/** A saved credential. Secret values are never sent to the browser: only whether they are set. */
+export interface Credential {
+  id: string; name: string; purpose: string; origin?: string | null; login_url?: string | null
+  created_at: string; updated_at: string; last_used_at?: string | null; readable: boolean
+  fields: { name: string; secret: boolean; set: boolean; value?: string }[]
+}
+/** A form that asks for connection details (database, repository, API ...), found while exploring. */
+export interface ConnectionForm {
+  key: string; screen_id: string; screen_name: string; title: string
+  fields: { element_id: string; label: string; kind: string; secret: boolean; required: boolean }[]
+  credential_id?: string | null; credential_name?: string | null; credential_missing: boolean
+  linked_by?: 'auto' | 'user' | null; case_ids: string[]; purpose: string
+  suggestions: { credential_id: string; name: string; matched: number; missing: string[] }[]
+}
+export interface CredentialFieldInput { name: string; value: string | null; secret: boolean }
 
 export interface Run {
   id: number; url: string; stage: Stage; message: string; error?: string | null; ai_mode: string
   max_screens: number; created_at: string; updated_at: string; busy?: boolean; summary?: Summary | null
-  session_id?: string | null; options?: { write_scope?: string[]; seed_paths?: string[] }
+  session_id?: string | null; options?: { write_scope?: string[]; write_mode?: 'read_only' | 'scope' | 'test_env'; seed_paths?: string[]
+    coverage?: 'standard' | 'full' }
   /** The run's queued or running stage, from the persistent job queue (null when idle). */
   job?: { id: number; kind: 'discover' | 'execute'; state: 'queued' | 'running'; position?: number | null
     cancel_requested?: number; started_at?: string | null } | null
@@ -103,7 +125,7 @@ export interface Run {
 export interface RunDetail extends Run { screens: Screen[]; test_cases: TestCase[]; results: Result[] }
 
 /** Deployment settings (signed-in users only). */
-export interface Health { gemini_configured: boolean; gemini_model: string; max_screens: number }
+export interface Health { gemini_configured: boolean; gemini_model: string; max_screens: number; max_screens_full?: number }
 
 export function errorMessage(status: number, text: string): string {
   let body: unknown = null
@@ -146,7 +168,8 @@ export const api = {
   runs: () => req<Run[]>('/api/runs'),
   run: (id: number) => req<RunDetail>(`/api/runs/${id}`),
   create: (body: { url: string; authorized: boolean; ai_mode: string; max_screens: number; session_id?: string
-    write_scope?: string[]; seed_paths?: string[] }) =>
+    write_scope?: string[]; write_mode?: 'read_only' | 'scope' | 'test_env'; test_env_confirmed?: boolean
+    seed_paths?: string[]; coverage?: 'standard' | 'full' }) =>
     req<Run>('/api/runs', { method: 'POST', body: JSON.stringify(body) }),
   updateCase: (runId: number, caseId: string, body: Partial<TestCase>) =>
     req<TestCase>(`/api/runs/${runId}/test-cases/${caseId}`, { method: 'PATCH', body: JSON.stringify(body) }),
@@ -162,8 +185,43 @@ export const api = {
   saveSession: (id: string) => req<{ ok: boolean }>(`/api/sessions/${id}/save`, { method: 'POST' }),
   cancelSession: (id: string) => req<{ ok: boolean }>(`/api/sessions/${id}/cancel`, { method: 'POST' }),
   deleteSession: (id: string) => req<{ ok: boolean }>(`/api/sessions/${id}`, { method: 'DELETE' }),
+  credentials: () => req<Credential[]>('/api/credentials'),
+  createCredential: (body: { name: string; purpose: string; login_url?: string | null; authorized: boolean
+    fields: CredentialFieldInput[] }) => req<Credential>('/api/credentials', { method: 'POST', body: JSON.stringify(body) }),
+  updateCredential: (id: string, body: { name?: string; fields: CredentialFieldInput[] }) =>
+    req<Credential>(`/api/credentials/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteCredential: (id: string) => req<{ ok: boolean }>(`/api/credentials/${id}`, { method: 'DELETE' }),
+  signIn: (id: string) => req<AuthSession>(`/api/credentials/${id}/sign-in`, { method: 'POST' }),
+  connections: (runId: number) => req<ConnectionForm[]>(`/api/runs/${runId}/connections`),
+  linkConnection: (runId: number, key: string, credential_id: string | null) =>
+    req<{ added_cases: string[] }>(`/api/runs/${runId}/connections/${key}`, { method: 'POST', body: JSON.stringify({ credential_id }) }),
   script: (runId: number) => plain(`/api/runs/${runId}/script`),
   log: (runId: number) => plain(`/api/runs/${runId}/log`),
 }
 
 export const fileUrl = (runId: number, rel: string) => `/files/runs/${runId}/${rel}`
+export const exportUrl = (runId: number) => `/api/runs/${runId}/export.xlsx`
+
+export interface SheetScore {
+  summary: { scenarios: number; likely_matched: number; missed: number; autotest_extra: number; coverage_pct: number
+    mandatory_scenarios: number; mandatory_likely_matched: number; threshold: number; note: string }
+  matched: { row: number; scenario: string; screen: string; priority: string; case_id: string; case: string; overlap: number }[]
+  missed: { row: number; scenario: string; screen: string; priority: string }[]
+}
+
+const SHEET_HEADERS = { 'Content-Type': 'application/octet-stream' }
+
+/** Score a run against an official test-case sheet. The file is read by the backend in memory and not stored. */
+export const scoreSheet = (runId: number, file: File) =>
+  req<SheetScore>(`/api/runs/${runId}/score`, { method: 'POST', headers: SHEET_HEADERS, body: file })
+
+export async function downloadScoreReport(runId: number, file: File): Promise<void> {
+  const res = await fetch(`/api/runs/${runId}/score.xlsx`, { method: 'POST', headers: SHEET_HEADERS, body: file })
+  if (!res.ok) throw new Error(errorMessage(res.status, await res.text()))
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `autotest-run-${runId}-vs-official-sheet.xlsx`
+  a.click()
+  URL.revokeObjectURL(url)
+}

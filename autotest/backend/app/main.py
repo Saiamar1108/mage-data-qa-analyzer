@@ -21,11 +21,11 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import migrations
+from . import connections, migrations, sheets
 from .config import get_settings
 from .db import AuditLog, Store
 from .jobs import QueueFull, RunBusy
@@ -34,6 +34,7 @@ from .models import Category, ReviewStatus, TestCase, TestStep
 from .pipeline import Pipeline
 from .quality import enrich
 from .safety import UnsafeTargetError
+from .credentials import CredentialError, CredentialStore
 from .sessions import SessionError, SessionManager, SessionVault
 from .steps import normalize, requires_writes, review_issues
 from .worker import Worker
@@ -45,8 +46,10 @@ settings = get_settings()
 DB_PATH = settings.data_dir / "autotest.sqlite3"
 store = Store(DB_PATH)  # applies pending migrations
 audit = AuditLog(DB_PATH)
-sessions = SessionManager(DB_PATH, SessionVault(settings.data_dir / "sessions"),
-                          headless=os.getenv("AUTOTEST_LOGIN_HEADLESS") == "1")
+vault = SessionVault(settings.data_dir / "sessions")
+credentials = CredentialStore(DB_PATH, vault)
+sessions = SessionManager(DB_PATH, vault, headless=os.getenv("AUTOTEST_LOGIN_HEADLESS") == "1",
+                          credentials=credentials, context_options=settings.context_options())
 pipeline = Pipeline(settings, store, sessions)
 sessions.recover_interrupted()
 RUNS_DIR = settings.data_dir / "runs"
@@ -187,10 +190,15 @@ class NewRun(BaseModel):
     url: str = Field(min_length=8, max_length=2000)
     authorized: bool = False
     ai_mode: Literal["gemini", "heuristic"] = "heuristic"
-    max_screens: int | None = Field(default=None, ge=1, le=50)
+    max_screens: int | None = Field(default=None, ge=1, le=500)
+    # "full": explore every page, then probe every safe control and record what it visibly changes
+    coverage: Literal["standard", "full"] = "standard"
     session_id: str | None = Field(default=None, max_length=64)
     # Approved write mode: same-origin path patterns where state-changing requests are allowed.
     write_scope: list[str] = Field(default_factory=list, max_length=20)
+    # read_only | scope (write_scope paths) | test_env (create anything; edit/delete only AutoTest's own records)
+    write_mode: Literal["read_only", "scope", "test_env"] | None = None
+    test_env_confirmed: bool = False  # the person confirmed the site is a test environment
     seed_paths: list[str] = Field(default_factory=list, max_length=10)  # extra start paths, e.g. /cart
 
 
@@ -198,6 +206,29 @@ class NewSession(BaseModel):
     name: str = Field(default="", max_length=60)
     login_url: str = Field(min_length=8, max_length=2000)
     authorized: bool = False
+
+
+class CredentialField(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    value: str | None = Field(default=None, max_length=4000)  # None on update: keep the stored value
+    secret: bool = False
+
+
+class NewCredential(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    purpose: str = Field(default="Login", max_length=40)
+    login_url: str | None = Field(default=None, max_length=2000)
+    authorized: bool = False
+    fields: list[CredentialField] = Field(min_length=1, max_length=20)
+
+
+class CredentialUpdate(BaseModel):
+    name: str | None = Field(default=None, max_length=60)
+    fields: list[CredentialField] = Field(min_length=1, max_length=20)
+
+
+class ConnectionLink(BaseModel):
+    credential_id: str | None = Field(default=None, max_length=64)  # None unlinks
 
 
 class CaseUpdate(BaseModel):
@@ -262,7 +293,7 @@ def ready():
 @app.get("/api/config")
 def config():
     return {"gemini_configured": settings.gemini_configured, "gemini_model": settings.gemini_model,
-            "max_screens": settings.max_screens}
+            "max_screens": settings.max_screens, "max_screens_full": settings.max_screens_full}
 
 
 @app.get("/api/audit")
@@ -292,14 +323,16 @@ def create_run(body: NewRun, request: Request):
     try:
         run_id = pipeline.start(body.url, body.authorized, body.ai_mode, body.max_screens,
                                 session_id=body.session_id or None, write_scope=body.write_scope,
-                                seed_paths=body.seed_paths)
+                                seed_paths=body.seed_paths, coverage=body.coverage, write_mode=body.write_mode,
+                                test_env_confirmed=body.test_env_confirmed)
     except (UnsafeTargetError, ValueError) as exc:
         _audit(request, "run_create", outcome="rejected", detail={"reason": str(exc)[:200]})
         fail(400, str(exc))
     except QueueFull as exc:
         fail(429, str(exc))
     _audit(request, "run_create", target=f"run:{run_id}",
-           detail={"ai_mode": body.ai_mode, "write_scope": bool(body.write_scope), "session": bool(body.session_id)})
+           detail={"ai_mode": body.ai_mode, "write_scope": bool(body.write_scope), "session": bool(body.session_id),
+                   "write_mode": body.write_mode or ("scope" if body.write_scope else "read_only")})
     return _run_or_404(run_id)
 
 
@@ -310,6 +343,38 @@ def get_run(run_id: int):
     run["test_cases"] = [c.model_dump() for c in store.get_test_cases(run_id)]
     run["results"] = [r.model_dump() for r in store.get_results(run_id)]
     return run
+
+
+# ---- forms that need connection details (field names and credential ids only, never values) --------
+@app.get("/api/runs/{run_id}/connections")
+def run_connections(run_id: int):
+    run = _run_or_404(run_id)
+    saved = credentials.list()
+    names = {c["id"]: c["name"] for c in saved}
+    out = []
+    for raw in run.get("connections") or []:
+        form = connections.ConnectionForm(**raw)
+        out.append({**form.model_dump(), "credential_name": names.get(form.credential_id or ""),
+                    "credential_missing": bool(form.credential_id and form.credential_id not in names),
+                    "purpose": connections.guess_purpose(form),
+                    "suggestions": connections.suggestions(form, saved)})
+    return out
+
+
+@app.post("/api/runs/{run_id}/connections/{key}")
+def link_run_connection(run_id: int, key: str, body: ConnectionLink, request: Request):
+    run = _run_or_404(run_id)
+    if run["busy"]:
+        fail(409, "Run is busy; wait until it finishes.")
+    try:
+        result = pipeline.link_connection(run_id, key, body.credential_id)
+    except KeyError:
+        fail(404, "Connection form not found")
+    except ValueError as exc:
+        fail(400, str(exc))
+    _audit(request, "connection_link" if body.credential_id else "connection_unlink", target=f"run:{run_id}",
+           detail={"form": key, "credential": body.credential_id, "cases_added": len(result["added_cases"])})
+    return result
 
 
 @app.patch("/api/runs/{run_id}/test-cases/{case_id}")
@@ -406,6 +471,53 @@ def get_log(run_id: int):
     return path.read_text() if path.exists() else ""
 
 
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@app.get("/api/runs/{run_id}/export.xlsx")
+def export_cases(run_id: int):
+    """The run's test cases in the QA team's sheet layout (Test Scenarios | Screen Name | Priority)."""
+    _run_or_404(run_id)
+    data = sheets.export_workbook(store.get_test_cases(run_id), store.get_results(run_id))
+    return Response(data, media_type=XLSX,
+                    headers={"Content-Disposition": f'attachment; filename="autotest-run-{run_id}-test-cases.xlsx"'})
+
+
+async def _scored(run_id: int, request: Request) -> sheets.Score:
+    """Score the run against an official sheet sent as the raw request body. The sheet is the answer key:
+    read in memory, never stored, never used for generation and never sent to Gemini."""
+    _run_or_404(run_id)
+    data = await request.body()
+    if not data:
+        fail(422, "Send the .xlsx file as the request body.")
+    try:
+        found = sheets.scenarios(sheets.read_sheet(data))
+    except sheets.SheetError as exc:
+        fail(422, str(exc))
+    if not found:
+        fail(422, "No scenarios found. The sheet needs a header such as 'Test Scenarios' in its first rows.")
+    cases = [c for c in store.get_test_cases(run_id) if c.status != ReviewStatus.REJECTED]
+    _audit(request, "sheet_score", target=f"run:{run_id}", detail={"scenarios": len(found)})  # counts only
+    return sheets.score(cases, found)
+
+
+@app.post("/api/runs/{run_id}/score")
+async def score_against_sheet(run_id: int, request: Request):
+    result = await _scored(run_id, request)
+    return {"summary": result.summary(),
+            "matched": [{"row": sc.row, "scenario": sc.text, "screen": sc.screen, "priority": sc.priority,
+                         "case_id": c.id, "case": c.title, "overlap": sim} for sc, c, sim in result.matched],
+            "missed": [{"row": sc.row, "scenario": sc.text, "screen": sc.screen, "priority": sc.priority}
+                       for sc in result.missed]}
+
+
+@app.post("/api/runs/{run_id}/score.xlsx")
+async def score_report(run_id: int, request: Request):
+    result = await _scored(run_id, request)
+    return Response(sheets.score_workbook(result), media_type=XLSX,
+                    headers={"Content-Disposition": f'attachment; filename="autotest-run-{run_id}-vs-official-sheet.xlsx"'})
+
+
 @app.get("/api/runs/{run_id}/report")
 def get_report(run_id: int):
     _run_or_404(run_id)
@@ -424,6 +536,63 @@ def run_file(run_id: int, rel: str):
         fail(404, "File not found")
     csp = CSP_REPORT if path == base / "report.html" else CSP_ARTIFACT
     return FileResponse(path, headers={"Content-Security-Policy": csp})
+
+
+# ---- saved credentials (secret values are never returned, logged or audited) ----------------------
+def _credential_or_404(credential_id: str) -> dict:
+    meta = credentials.get(credential_id)
+    if not meta:
+        fail(404, "Credential not found")
+    return meta
+
+
+@app.get("/api/credentials")
+def list_credentials():
+    return credentials.list()
+
+
+@app.post("/api/credentials", status_code=201)
+def create_credential(body: NewCredential, request: Request):
+    try:
+        meta = credentials.create(body.name, body.purpose, [f.model_dump() for f in body.fields],
+                                  login_url=body.login_url, authorized=body.authorized)
+    except (UnsafeTargetError, CredentialError) as exc:
+        fail(400, str(exc))
+    _audit(request, "credential_create", target=f"credential:{meta['id']}",
+           detail={"purpose": meta["purpose"], "fields": len(meta["fields"])})
+    return meta
+
+
+@app.put("/api/credentials/{credential_id}")
+def update_credential(credential_id: str, body: CredentialUpdate, request: Request):
+    _credential_or_404(credential_id)
+    try:
+        meta = credentials.update(credential_id, [f.model_dump() for f in body.fields], name=body.name)
+    except CredentialError as exc:
+        fail(400, str(exc))
+    _audit(request, "credential_update", target=f"credential:{credential_id}",
+           detail={"fields": len(meta["fields"])})
+    return meta
+
+
+@app.delete("/api/credentials/{credential_id}")
+def delete_credential(credential_id: str, request: Request):
+    _credential_or_404(credential_id)
+    credentials.delete(credential_id)
+    _audit(request, "credential_delete", target=f"credential:{credential_id}")
+    return {"ok": True}
+
+
+@app.post("/api/credentials/{credential_id}/sign-in", status_code=201)
+def sign_in_with_credential(credential_id: str, request: Request):
+    """Sign in headlessly with a saved login; the result is a login session runs can use."""
+    _credential_or_404(credential_id)
+    try:
+        meta = sessions.start_auto(credential_id)
+    except SessionError as exc:
+        fail(400, str(exc))
+    _audit(request, "session_auto_sign_in", target=f"session:{meta['id']}", detail={"credential": credential_id})
+    return meta
 
 
 # ---- authenticated login sessions (metadata only: cookies/tokens are never returned) ----------------

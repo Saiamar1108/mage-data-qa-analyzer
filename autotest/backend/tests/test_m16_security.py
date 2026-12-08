@@ -240,3 +240,19 @@ def test_cross_site_state_changes_are_refused(api):
     assert ui.status_code == 201
     cli = client.post(f"/api/runs/{rid}/test-cases/status", json={"status": "approved"})  # curl: no Origin
     assert cli.status_code == 200
+
+
+@pytest.mark.parametrize("method,blocked", [("GET", False), ("QUERY", False), ("HEAD", False),
+                                            ("POST", True), ("PUT", True), ("PATCH", True), ("DELETE", True)])
+def test_read_only_mode_allows_only_safe_methods(method, blocked):
+    """QUERY (a GET with a body, defined safe by the IETF) carries product listings on real shops."""
+    from app.safety import request_decision
+    reason = request_decision(method, "https://shop.example/api/products", "fetch", "https://shop.example", [])
+    assert bool(reason) is blocked, reason
+
+
+def test_cdn_edge_requests_are_blocked_but_not_application_writes():
+    from app.safety import is_telemetry_url, request_decision
+    url = "https://shop.example/cdn-cgi/challenge-platform/h/g/jsd/oneshot/abc"
+    assert request_decision("POST", url, "xhr", "https://shop.example", [])  # never let through
+    assert is_telemetry_url(url) and not is_telemetry_url("https://shop.example/api/cart")

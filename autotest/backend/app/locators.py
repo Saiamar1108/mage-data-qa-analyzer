@@ -7,6 +7,21 @@ import re
 from .models import LocatorSpec
 
 _DIGITS = re.compile(r"\d+")
+_ID_TOKEN = re.compile(r"\d{5,}|(?=\w*\d)(?=\w*[A-Za-z])(?:[A-Za-z0-9]{12,}|[0-9a-fA-F]{8,})")
+
+
+def stable_attr(value: str | None) -> bool:
+    """False when the value embeds a database id (ULID, UUID, hex or long numeric id), e.g.
+    data-test="category-01M98CWBGT4J...": those change when the site's data is reseeded, between
+    environments, or per record, so they make brittle locators."""
+    return bool(value) and not any(_ID_TOKEN.fullmatch(t) or re.search(r"\d{5,}", t)
+                                   for t in re.split(r"[-_:./ ]", value))
+
+
+def id_free_path(path: str) -> str:
+    """The path with database-id segments replaced by '*' (/product/01M98C... -> /product/*)."""
+    return "/".join(seg if not seg or stable_attr(seg) else "*" for seg in path.split("/"))
+
 
 
 def counter_pattern(name: str) -> str | None:

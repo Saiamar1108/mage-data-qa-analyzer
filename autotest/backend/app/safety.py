@@ -52,7 +52,10 @@ _DEFAULT_TELEMETRY = (
     r"google-analytics\.com|googletagmanager\.com|doubleclick\.net|facebook\.(?:com|net)/tr|"
     r"hotjar\.|segment\.(?:io|com)|sentry\.io|newrelic\.com|nr-data\.net|clarity\.ms|"
     r"/(?:collect|analytics|telemetry|metrics|beacon|track|tracking|pixel|rum|events?|logs?)(?:[/?]|$)|"
-    r"monorail|otlp|produce_batch"
+    r"monorail|otlp|produce_batch|"
+    # Cloudflare edge endpoints (RUM beacon, passive bot-detection script): the CDN, never the application.
+    # Still blocked; only not mistaken for an application write. Interactive challenges are detected separately.
+    r"/cdn-cgi/"
 )
 TELEMETRY_PATTERN = re.compile("(?i)(" + os.getenv("AUTOTEST_TELEMETRY_PATTERNS", _DEFAULT_TELEMETRY) + ")")
 
@@ -212,6 +215,11 @@ def is_sensitive_input(*texts: str | None) -> bool:
     return any(t and SENSITIVE_INPUT_PATTERN.search(t) for t in texts)
 
 
+# Methods HTTP defines as safe (read-only). QUERY (draft-ietf-httpbis-safe-method-w-body) is a GET with a body:
+# sites use it for product listings and searches, and blocking it hid every product list from exploration.
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS", "QUERY")
+
+
 def request_decision(method: str, url: str, resource_type: str, origin: str, write_scope: list[str]) -> str | None:
     """Why a request must be aborted, or None to let it through. Shared by exploration and execution."""
     if is_payment_url(url):
@@ -220,9 +228,9 @@ def request_decision(method: str, url: str, resource_type: str, origin: str, wri
     if resource_type == "document" and not same:
         return "off-site navigation"
     if same and HARD_BLOCKED_PATH.search(urlsplit(url).path or "/") and (
-            resource_type == "document" or method.upper() not in ("GET", "HEAD", "OPTIONS")):
+            resource_type == "document" or method.upper() not in SAFE_METHODS):
         return "destructive-action protection (checkout/payment/delete/logout path)"
-    if method.upper() not in ("GET", "HEAD", "OPTIONS"):
+    if method.upper() not in SAFE_METHODS:
         if in_write_scope(url, origin, write_scope):
             return None
         return f"{method.upper()} request outside the approved write scope" if write_scope else \
@@ -231,7 +239,7 @@ def request_decision(method: str, url: str, resource_type: str, origin: str, wri
 
 
 def write_route_handler(origin: str, write_scope: list[str]):
-    """Playwright route handler. Empty scope = read-only (GET only)."""
+    """Playwright route handler. Empty scope = read-only (safe methods only)."""
 
     def handler(route) -> None:  # pragma: no cover - exercised via explorer integration tests
         request = route.request

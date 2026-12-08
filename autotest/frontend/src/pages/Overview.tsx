@@ -119,7 +119,7 @@ export function Overview({ runs, health }: { runs: Run[] | null; health: Health 
                       <td><div className="run-target"><span className="run-target-host">{hostOf(r.url)}</span><span className="run-target-url ellipsis">{r.url}</span></div></td>
                       <td><StageBadge stage={r.stage} /></td>
                       <td className="hide-sm"><span className="chip">{r.ai_mode === 'gemini' ? <Icon name="sparkle" size={13} /> : <Icon name="list" size={13} />}
-                        {r.options?.write_scope?.length ? 'Approved writes' : isLegacy(r.summary) ? 'Not recorded' : 'Read-only'}</span></td>
+                        {r.options?.write_mode === 'test_env' ? 'Test environment' : r.options?.write_scope?.length ? 'Approved writes' : isLegacy(r.summary) ? 'Not recorded' : 'Read-only'}</span></td>
                       <td className="num">{s?.generated_cases ?? '—'}</td>
                       <td>{s?.total ? (
                         <div className="pass-cell">

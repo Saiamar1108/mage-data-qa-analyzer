@@ -573,6 +573,8 @@ details > summary:hover { color: var(--text); }
 /* sessions */
 .session-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 16px; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--border); }
 .session-row:last-child { border-bottom: 0; }
+.cred-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto auto; gap: 8px; align-items: center; }
+.cred-field input:not([type=checkbox]) { min-width: 0; }
 
 /* ---------- responsive ---------- */
 @media (max-width: 1100px) {

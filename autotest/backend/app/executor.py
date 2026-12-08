@@ -26,7 +26,7 @@ _PASSTHROUGH = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "PLAYWRIGHT_BROWSERS
 
 
 def _child_env(artifacts: Path, action_timeout_ms: int, nav_timeout_ms: int,
-               write_scope: list[str] | None = None) -> dict[str, str]:
+               write_scope: list[str] | None = None, write_mode: str = "") -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k in _PASSTHROUGH}
     # test credentials/data are supplied by the operator as AUTOTEST_* variables
     env.update({k: v for k, v in os.environ.items()
@@ -36,6 +36,7 @@ def _child_env(artifacts: Path, action_timeout_ms: int, nav_timeout_ms: int,
         "AUTOTEST_ACTION_TIMEOUT_MS": str(action_timeout_ms),
         "AUTOTEST_NAV_TIMEOUT_MS": str(nav_timeout_ms),
         "AUTOTEST_WRITE_SCOPE": json.dumps(write_scope or []),
+        "AUTOTEST_WRITE_MODE": write_mode if write_mode == "test_env" else "",
         "PYTHONDONTWRITEBYTECODE": "1",
     })
     return env
@@ -238,6 +239,7 @@ def execute(
     extra_env: dict[str, str] | None = None,
     max_retries: int | None = None,
     write_scope: list[str] | None = None,
+    write_mode: str = "",
     origin: str = "",
     script_index: dict[str, int] | None = None,
     cancel: threading.Event | None = None,
@@ -258,7 +260,10 @@ def execute(
     names = {c.id: "test_" + c.id.replace("-", "_") for c in cases}
     history: dict[str, list[dict]] = {c.id: [] for c in cases}
     outputs: list[str] = []
-    not_run = {c.id for c in cases if c.requires_writes and not write_scope}
+    test_env = write_mode == "test_env"
+    lifecycle_ids = {c.id for c in cases if any(s.action == "lifecycle" for s in c.steps)}
+    not_run = {c.id for c in cases
+               if (c.id in lifecycle_ids and not test_env) or (c.requires_writes and not (write_scope or test_env))}
     runnable = [c for c in cases if c.id not in not_run]
     selected: list[str] | None = [names[c.id] for c in runnable] if not_run else None
     for attempt in range(1, retries + 2):
@@ -266,7 +271,7 @@ def execute(
             break
         artifacts = suite_dir / "artifacts" / f"attempt-{attempt}"
         artifacts.mkdir(parents=True, exist_ok=True)
-        env = {**_child_env(artifacts, action_timeout_ms, nav_timeout_ms, write_scope), **(extra_env or {})}
+        env = {**_child_env(artifacts, action_timeout_ms, nav_timeout_ms, write_scope, write_mode), **(extra_env or {})}
         parsed, output = _run_pytest(suite_dir, attempt, selected, env, timeout_s, cancel, egress_origin)
         egress = _egress_events(suite_dir, attempt)
         retrying = attempt > 1
@@ -291,6 +296,15 @@ def execute(
                 outcome = "blocked"
                 message = (f"Not verified: the page tried a server write that the safety guard blocked "
                            f"({writes[0]}). Pytest result was '{was}'" + (f": {message}" if message else "."))
+            cleanup = evidence["log"].get("cleanup") or []
+            left = [c["name"] for c in cleanup if not c.get("removed")]
+            removed = [c["name"] for c in cleanup if c.get("removed")]
+            if left:
+                message = (f"{message} " if message else "") + (
+                    f"Left behind: AutoTest could not remove its own test record(s) {', '.join(left)}; "
+                    "please delete them by hand.")
+            elif removed and outcome != "passed":
+                message = (f"{message} " if message else "") + f"Cleanup removed the test record(s) {', '.join(removed)}."
             history[case.id].append({"attempt": attempt, "outcome": outcome, "duration_s": round(seconds, 2),
                                      "message": message, **evidence})
         selected = [names[c.id] for c in runnable
@@ -299,7 +313,19 @@ def execute(
                     and not history[c.id][-1]["message"].startswith("Not run:")]  # the suite limit was spent
         if not selected:
             break
-    output = "\n".join(outputs) or "No test was run."
+    # Values of saved credentials (AUTOTEST_CRED_*) never reach the output, messages or the report.
+    secrets = sorted((v for k, v in (extra_env or {}).items() if k.startswith("AUTOTEST_CRED_") and len(v) >= 3),
+                     key=len, reverse=True)
+
+    def scrub(text: str) -> str:
+        for value in secrets:
+            text = text.replace(value, "[REDACTED]")
+        return text
+
+    output = scrub("\n".join(outputs) or "No test was run.")
+    for attempts in history.values():
+        for a in attempts:
+            a["message"] = scrub(a.get("message") or "")
     (suite_dir / "pytest_output.txt").write_text(output)
     env_file = suite_dir / "artifacts" / "attempt-1" / "environment.json"
     if env_file.exists():
@@ -311,7 +337,9 @@ def execute(
         if case.id in not_run:
             results.append(TestResult(
                 test_case_id=case.id, outcome="blocked", attempts=0, failure_kind="blocked", script_line=line,
-                message="Not run: this case changes server state and needs approved write mode with its paths in "
+                message="Not run: this case creates, edits and deletes its own record and needs test-environment "
+                        "mode." if case.id in lifecycle_ids else
+                        "Not run: this case changes server state and needs approved write mode with its paths in "
                         "the write scope. Read-only mode cannot verify it."))
             continue
         attempts = history[case.id]
@@ -324,12 +352,12 @@ def execute(
         message = final["message"] or (attempts[0]["message"] if failed_before else "")
         results.append(TestResult(
             test_case_id=case.id, outcome=final["outcome"], duration_s=round(sum(a["duration_s"] for a in attempts), 2),
-            message=redact(message),
+            message=redact(scrub(message)),
             screenshot=final["screenshot"], trace=final["trace"] or next((a["trace"] for a in attempts if a["trace"]), None),
             dom=final.get("dom"),
             console=[f"[{e['category']}] {e['message']}" + (f" (x{e['count']})" if e["count"] > 1 else "")
                      for e in events][:40],
-            page_errors=[redact(e) for e in log.get("page_errors", [])[:20]],
+            page_errors=[redact(scrub(e)) for e in log.get("page_errors", [])[:20]],
             attempts=len(attempts), flaky=final["outcome"] == "passed" and failed_before, history=attempts,
             failure_kind="" if final["outcome"] == "passed" else
             ("blocked" if final["outcome"] == "blocked" and "AUTOTEST_BLOCKED" not in message else

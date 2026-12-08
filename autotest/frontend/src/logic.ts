@@ -43,6 +43,13 @@ export function describeStep(step: Step, els: Map<string, Element>, screens: Map
     }
     case 'expect_changed': return `Expect ${name} to change`
     case 'expect_accessible_name': return `Expect ${name} to expose an accessible name`
+    case 'lifecycle': {
+      const list = sc?.lifecycle?.list_path ?? 'the list'
+      if (step.value === 'create') return `Add a record named autotest-… with the form, then expect it on ${list}`
+      if (step.value === 'edit') return `Rename that record to autotest-edited-… in its row, then expect only the new name on ${list}`
+      if (step.value === 'delete') return `Delete that record in its row, then expect it to be gone from ${list}`
+      return `Lifecycle ${val}`
+    }
     default: return step.action
   }
 }
@@ -167,4 +174,11 @@ export function stageCounts(runs: { stage: string }[]) {
     failed: runs.filter((r) => r.stage === 'failed').length,
     active: runs.filter((r) => active.includes(r.stage)).length,
   }
+}
+
+/** The run's execution mode as a short label (older runs have only write_scope). */
+export function writeModeLabel(options?: { write_scope?: string[]; write_mode?: string }): string {
+  if (options?.write_mode === 'test_env') return 'Test environment (own autotest-… data)'
+  if (options?.write_scope?.length) return `Approved writes: ${options.write_scope.join(', ')}`
+  return 'Read-only'
 }

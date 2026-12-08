@@ -69,10 +69,26 @@ def _m3_jobs(db: sqlite3.Connection) -> None:
     db.execute("CREATE UNIQUE INDEX jobs_one_active ON jobs (run_id) WHERE state IN ('queued', 'running')")
 
 
+def _m4_credentials(db: sqlite3.Connection) -> None:
+    # Values live encrypted in the vault; this table holds names and field names only.
+    db.execute("""CREATE TABLE credentials (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, purpose TEXT NOT NULL, origin TEXT, login_url TEXT,
+        fields TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_used_at TEXT)""")
+    db.execute("CREATE UNIQUE INDEX credentials_name ON credentials (lower(name))")
+    db.execute("ALTER TABLE auth_sessions ADD COLUMN credential_id TEXT")
+
+
+def _m5_run_connections(db: sqlite3.Connection) -> None:
+    # forms that need connection details and the credential linked to each (ids and field names only)
+    db.execute("ALTER TABLE runs ADD COLUMN connections TEXT")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline", _m1_baseline),
     (2, "audit_log", _m2_audit_log),
     (3, "jobs", _m3_jobs),
+    (4, "credentials", _m4_credentials),
+    (5, "run_connections", _m5_run_connections),
 ]
 LATEST = MIGRATIONS[-1][0]
 

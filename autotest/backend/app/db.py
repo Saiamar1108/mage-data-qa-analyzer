@@ -70,6 +70,10 @@ class Store:
             db.execute("UPDATE runs SET summary=?, updated_at=? WHERE id=?",
                        (json.dumps(summary), _now(), run_id))
 
+    def set_connections(self, run_id: int, forms: list[dict[str, Any]]) -> None:
+        with self._lock, self._conn() as db:
+            db.execute("UPDATE runs SET connections=? WHERE id=?", (json.dumps(forms), run_id))
+
     def get_run(self, run_id: int) -> dict[str, Any] | None:
         with self._conn() as db:
             row = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
@@ -108,6 +112,11 @@ class Store:
             db.execute("INSERT OR REPLACE INTO test_cases (run_id, id, data) VALUES (?, ?, ?)",
                        (run_id, case.id, case.model_dump_json()))
 
+    def delete_test_cases(self, run_id: int, case_ids: list[str]) -> None:
+        with self._lock, self._conn() as db:
+            db.executemany("DELETE FROM test_cases WHERE run_id=? AND id=?", [(run_id, c) for c in case_ids])
+            db.executemany("DELETE FROM results WHERE run_id=? AND test_case_id=?", [(run_id, c) for c in case_ids])
+
     def get_test_cases(self, run_id: int) -> list[TestCase]:
         with self._conn() as db:
             rows = db.execute("SELECT data FROM test_cases WHERE run_id=? ORDER BY id", (run_id,)).fetchall()
@@ -131,6 +140,7 @@ def _run_dict(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
     data["summary"] = json.loads(data["summary"]) if data.get("summary") else None
     data["options"] = json.loads(data["options"]) if data.get("options") else {}
+    data["connections"] = json.loads(data["connections"]) if data.get("connections") else []
     return data
 
 
