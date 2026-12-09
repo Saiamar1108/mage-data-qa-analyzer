@@ -42,7 +42,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 
-from . import connections, dates, locators, writeguard
+from . import browserstate, connections, dates, locators, writeguard
 from .pagewait import NetTracker, wait_quiet
 from .models import Element, Screen, TestCaseDraft, TestStep
 
@@ -234,6 +234,7 @@ def discover(browser, screens: list[Screen], origin: str, *, context_options: di
         ledger, blocked = writeguard.Ledger(), []
         dialog = {"accept": False, "seen": False}
         context = browser.new_context(**context_options, storage_state=storage_state)
+        browserstate.apply(context, storage_state)
 
         route, learn, on_dialog = _handlers(origin, ledger, blocked, dialog, telemetry)
         context.route("**/*", route)

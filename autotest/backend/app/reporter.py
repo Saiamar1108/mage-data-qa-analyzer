@@ -155,6 +155,8 @@ def gap_rows(gaps: dict[str, Any]) -> list[tuple[str, int, list[str]]]:
         ("Filter/sort results never opened", *items("unexplored_filters", str)),
         ("Pages whose menus/tabs/controls were not tried", *items(
             "unprobed_controls", lambda x: f"{x['path']} ({x['controls']} control(s))")),
+        ("Controls whose try failed to run (not tested)", *items(
+            "failed_probes", lambda x: f"{x['path']} ({x['controls']}: {', '.join(x['examples'])}; {x['reason']})")),
         ("Links deeper than the depth limit", *items("too_deep", str)),
         ("Pages with more controls than were tried", *items(
             "trigger_capped", lambda x: f"{x['path']} ({x['tried']} of {x['controls']})")),

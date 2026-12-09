@@ -18,14 +18,14 @@ import traceback
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import codegen, connections, executor, explorer, generator, infra, lifecycle, manual, reporter
+from . import approute, codegen, connections, executor, explorer, generator, infra, lifecycle, manual, reporter
 from .ai import GeminiDesigner, estimate_cost
 from .config import Settings
 from .db import Store
 from .jobs import JobCancelled, JobQueue, QueueFull, RunBusy
 from .logs import run_id_var
 from .models import ReviewStatus, RunStage
-from .safety import validate_target, validate_write_scope
+from .safety import read_posts, validate_target, validate_write_scope
 from .sessions import SessionError, SessionManager
 from .steps import accept_drafts
 
@@ -212,6 +212,12 @@ class Pipeline:
             if self.sessions.refresh(run["session_id"]):
                 progress("Signed in with the saved credential")
             state, login_url = self.sessions.vault.load(run["session_id"]), meta["login_url"]
+        approute.forget(target.origin)  # decided afresh each run: the server may have been fixed
+        listed_reads = sorted(read_posts())  # an invalid entry stops the run here, before any request
+        if listed_reads:
+            explore_warnings.append(
+                "POST requests to these paths were let through as reads (AUTOTEST_READ_POSTS, set by you): "
+                + ", ".join(listed_reads) + ". Every other POST stays blocked in read-only exploring and tests.")
         screens = explorer.explore(target.url, target.origin, self.run_dir(run_id) / "screens",
                                    max_screens=run["max_screens"], nav_timeout_ms=self.settings.nav_timeout_ms,
                                    progress=progress, storage_state=state, login_url=login_url,
@@ -225,6 +231,14 @@ class Pipeline:
                                    if run["options"].get("coverage") == "full" else explorer.DEFAULT_TIME_BUDGET_S)
         del state
         infrastructure["apis"] = api_log.summary()
+        routed = approute.finding(target.origin)
+        if routed:  # a real finding about the server, and how the generated tests must open pages
+            infrastructure["app_entry"] = routed
+            explore_warnings.append(
+                f"The server does not open inner pages by their address: {routed['example']} was redirected to "
+                f"{routed['redirected_to']}" + (f" (HTTP {routed['status']})" if routed.get("status") else "") +
+                ". People who refresh or bookmark an inner page hit this. AutoTest opened inner pages from "
+                f"{routed['entry']} through the app's own navigation instead.")
         self.store.save_screens(run_id, screens)
         if not screens:
             raise RuntimeError("No screens could be explored at this URL.")
@@ -361,6 +375,9 @@ class Pipeline:
                 if meta.get("login_url"):  # a test sent to the login page then counts as "session expired"
                     extra_env["AUTOTEST_LOGIN_PATH"] = urlsplit(meta["login_url"]).path or "/"
                 refresh_session = self._refresh_file(run["session_id"], state_file)
+            app_entry = ((run.get("summary") or {}).get("infrastructure") or {}).get("app_entry") or {}
+            if app_entry.get("entry"):  # pages are opened from the app's entry page, as during exploring
+                extra_env["AUTOTEST_APP_ENTRY"] = app_entry["entry"]
             forms = [connections.ConnectionForm(**f) for f in run.get("connections") or []]
             if forms and self.sessions and self.sessions.credentials:
                 # only the credentials linked to this run, and only into the test process

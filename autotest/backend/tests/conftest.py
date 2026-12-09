@@ -13,6 +13,10 @@ sys.path.insert(0, str(BACKEND))
 DEMO_DIR = BACKEND / "demo_site"
 # FastAPI's TestClient sends "Host: testserver"; the API only answers allowlisted host names (DNS rebinding).
 os.environ.setdefault("AUTOTEST_ALLOWED_HOSTS", "localhost,127.0.0.1,::1,testserver")
+# Machine-specific settings in autotest/.env (internal address, certificate exceptions) never reach the tests:
+# an empty value is kept by load_dotenv(override=False).
+for _local in ("AUTOTEST_ALLOWED_PRIVATE_NETS", "AUTOTEST_TLS_NAME_EXCEPTIONS", "AUTOTEST_CA_BUNDLE", "AUTOTEST_READ_POSTS"):
+    os.environ.setdefault(_local, "")
 
 
 def _free_port() -> int:

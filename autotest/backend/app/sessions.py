@@ -249,7 +249,9 @@ class SessionManager:
 
         try:
             with sync_playwright() as pw:
-                browser = pw.chromium.launch(headless=self.headless)
+                from . import tlspin
+
+                browser = pw.chromium.launch(headless=self.headless, args=tlspin.launch_args(url))
                 context = browser.new_context(viewport={"width": 1200, "height": 850})
                 # The human drives this window (SSO, OTP ...); only payment providers are blocked.
                 context.route("**/*", lambda r: r.abort() if is_payment_url(r.request.url) else r.continue_())
@@ -270,7 +272,9 @@ class SessionManager:
                         context.pages[0].wait_for_timeout(500)
                     except PlaywrightError:
                         continue  # a tab was closed; re-check on the next loop
-                state = context.storage_state()
+                from . import browserstate
+
+                state = browserstate.capture(context)  # cookies, local storage and each tab's session storage
                 self.vault.save(session_id, state)
                 self._update(session_id, status="saved", saved_at=_now(), error=None,
                              cookie_count=len(state.get("cookies", [])),

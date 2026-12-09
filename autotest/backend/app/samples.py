@@ -75,7 +75,7 @@ def field_value(el) -> str | None:
     leave the field alone (passwords and other secrets, file fields, fields it cannot fill sensibly)."""
     from . import dates
 
-    if el.disabled or el.sensitive or el.kind in ("file", "slider", "draggable", "button", "link"):
+    if el.disabled or el.readonly or el.sensitive or el.kind in ("file", "slider", "draggable", "button", "link"):
         return None
     if el.kind == "select":
         options = [o for o in el.options if o.strip() and not re.match(r"(?i)^\W*(select|choose|please|--)", o)]

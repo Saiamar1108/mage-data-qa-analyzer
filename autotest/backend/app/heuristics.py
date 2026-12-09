@@ -195,7 +195,7 @@ def cases_for_screen(screen: Screen, start_screen_id: str, screens: list[Screen]
     for action, fields in _forms(screen).items():
         inputs = [e for e in fields if e.kind in ("input", "textarea")]
         for el in inputs:
-            if el.sensitive or el.disabled:
+            if el.sensitive or el.disabled or el.readonly:  # nothing can be typed into a read-only field
                 continue
             if el.required:
                 cases.append(_case(f"{el.label} is required", "empty_input",

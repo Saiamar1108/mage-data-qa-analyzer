@@ -65,6 +65,7 @@ verified. Anything not verified here is labelled as such.
 | 8d | Read-only infrastructure checks and backend API health seen while exploring | Done |
 | 8e | Multi-step workflows: states of states and fill-then-Next (options 1 and 2) | Done (synthetic page; option 3 not built) |
 | 8f | Sign in again with the saved credential when a session expires mid-run | Done |
+| 8g | Certificate name exception for one listed internal server (key pinning) | Done |
 | 8 | Automated testing | See below |
 | 9 | Deployment readiness | See below |
 
@@ -1109,3 +1110,53 @@ redirects.
 
 Test (`test_m30_relogin.py`, 6 tests): a site whose session expires after a few requests, signed in again during
 exploring and during execution; a failed re-sign-in; no credential; the password never printed; the pipeline hook.
+
+## Phase 8g — Certificate name exception for one internal server
+
+The internal Mage Data application is reached over the VPN at an internal IP address (e.g. `https://10.0.0.5:8443`; the real address is kept out of the repository). Its certificate is
+genuine (public CA, in date) but issued for `*.company.example`, so every browser refuses it at the IP address, and
+AutoTest never clicks through certificate warnings. The real host name is the proper fix; until it is known:
+
+- `AUTOTEST_TLS_NAME_EXCEPTIONS` lists servers exactly (`host:port`; wildcards, ranges and bare hosts are refused).
+- For a listed server, `tlspin.verified_certificate` checks the chain and dates against the same trust store as the
+  infrastructure check (system, certifi, `AUTOTEST_CA_BUNDLE`), skipping only the name. The browser is then launched
+  with `--ignore-certificate-errors-spki-list=<sha256 of that certificate's public key>`. This is narrower than
+  Playwright's `ignore_https_errors`, which would accept every bad certificate in the context: here only that key
+  is accepted, so a different certificate at the same address (an interception) and every other site are still
+  refused.
+- Applied to all four browser launches: exploring, the manual login browser, automatic sign-in, and the generated
+  suite (the executor passes the verified pin as `AUTOTEST_CERT_PIN`).
+- The TLS infrastructure check reports the exception as a warning (`name_exception: true`) in every run. A listed
+  server whose certificate does not verify even without its name fails the check, and gets no exception.
+- Machine-specific settings live in `autotest/.env` (git-ignored); the test suite blanks them so tests stay
+  independent of the machine.
+
+Diagnosis on the way (for the record): this Mac's own web content filter (`webfilterproxyd`) diverted every non-Safari
+connection through a local proxy that stalled on this server's TLS handshake. Setting Screen Time's web content to
+Unrestricted and restarting removed it. Nothing in AutoTest works around such a filter.
+
+Test (`test_m32_tls_exception.py`, 11 tests): a local HTTPS server with a test CA and certificates made in the test.
+Unlisted: refused as before. Listed: loads, the check says so. Another key at the listed address: refused. Expired
+certificate at a listed address: check fails, no exception. Exploring the listed server and running its generated
+suite: all pass. Also checked by hand against the Mage server: its login page loads in AutoTest's browser, while
+`wrong.host.badssl.com` is still refused.
+
+## Phase 8h — Single-page app support for the internal Mage Data app (built)
+
+First runs against the Mage app explored one screen. Causes found and fixed, each with tests (m33–m35):
+
+* **Session storage in saved logins** (`app/browserstate.py`): the app keeps part of its sign-in in the tab's
+  `sessionStorage`; saved sessions now carry it (encrypted with the cookies) and every page gets it back.
+* **In-app routing** (`app/approute.py`): the server redirects direct loads of inner pages to a broken HTTP login
+  address. AutoTest opens the entry page and lets the app's router show the page, waits until it stops changing,
+  and reports the redirect as a finding. The generated tests open pages the same way (`AUTOTEST_APP_ENTRY`).
+* **Reads sent as POST** (`AUTOTEST_READ_POSTS`): exact same-site paths the operator lists are let through in
+  read-only exploring and tests; everything else stays blocked.
+* **No silent losses:** control tries that fail are listed as a coverage gap; a slow login page is reported as slow.
+* **Case review:** rejects typing into read-only fields, re-finding a chosen option as "proof", and expected text
+  that only exists by joining separate elements (the last still misses one shape of it: a parent's text).
+* **Checks that wait:** field values wait up to 5 s; a "rejects" check accepts the page's own invalid marking.
+
+Result on the Mage app (run with Gemini + rules): 6 admin pages, 60 screens, 259 tests; 234 passed, 14 failures are
+real accessibility findings (unlabelled dropdowns), 8 were bad or timing-sensitive tests (now mostly rejected).
+

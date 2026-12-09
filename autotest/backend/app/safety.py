@@ -220,6 +220,29 @@ def is_sensitive_input(*texts: str | None) -> bool:
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS", "QUERY")
 
 
+class ReadPostError(ValueError):
+    pass
+
+
+def read_posts() -> set[str]:
+    """Exact same-site paths whose POST requests only read data (AUTOTEST_READ_POSTS, comma separated).
+
+    Some apps fetch lists with POST (the Mage Data app's /mage/License/getAllLicenseList). Read-only mode would
+    block them and the page would show no data. Only paths you list, exactly as written, are let through; no
+    wildcards, no query strings, and never a checkout/payment/delete/logout path."""
+    raw = os.getenv("AUTOTEST_READ_POSTS", "")
+    paths = {p.strip() for p in raw.split(",") if p.strip()}
+    for p in paths:
+        if not p.startswith("/") or any(c in p for c in "*?#[] ") or HARD_BLOCKED_PATH.search(p):
+            raise ReadPostError(f"AUTOTEST_READ_POSTS entry {p!r} must be an exact path such as /app/list, without "
+                                "wildcards or a query, and never a checkout, payment, delete or logout path")
+    return paths
+
+
+def is_read_post(method: str, url: str, origin: str) -> bool:
+    return method.upper() == "POST" and same_origin(url, origin) and (urlsplit(url).path or "/") in read_posts()
+
+
 def request_decision(method: str, url: str, resource_type: str, origin: str, write_scope: list[str]) -> str | None:
     """Why a request must be aborted, or None to let it through. Shared by exploration and execution."""
     if is_payment_url(url):
@@ -231,7 +254,7 @@ def request_decision(method: str, url: str, resource_type: str, origin: str, wri
             resource_type == "document" or method.upper() not in SAFE_METHODS):
         return "destructive-action protection (checkout/payment/delete/logout path)"
     if method.upper() not in SAFE_METHODS:
-        if in_write_scope(url, origin, write_scope):
+        if in_write_scope(url, origin, write_scope) or is_read_post(method, url, origin):
             return None
         return f"{method.upper()} request outside the approved write scope" if write_scope else \
             f"{method.upper()} request (read-only mode)"

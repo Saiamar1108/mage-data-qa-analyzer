@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import egress, locators
+from . import egress, locators, tlspin
 
 HEALTH_PATHS = ("/health", "/healthz", "/actuator/health", "/api/health", "/status")
 TIMEOUT_S = 5.0
@@ -212,15 +212,28 @@ def check(url: str, health_paths: tuple[str, ...] | list[str] | None = None) -> 
         except ssl.SSLCertVerificationError as exc:
             ms = (time.monotonic() - started) * 1000
             fault = _DEFINITE_CERT_FAULTS.get(exc.verify_code)
-            if fault:
+            verified = False  # the HTTP check below then reads the page without verifying again
+            if exc.verify_code in (62, 64) and tlspin.listed(url):  # host / IP name mismatch on a listed server
+                try:
+                    tlspin.verified_certificate(url)
+                except tlspin.TlsPinError as pin_exc:
+                    checks.append(_check("TLS", "failed", f"Listed in AUTOTEST_TLS_NAME_EXCEPTIONS, but {pin_exc}. "
+                                         "AutoTest never continues past such a certificate.", ms))
+                    return skip("HTTP", "Health endpoints")
+                checks.append(_check("TLS", "warning", f"Certificate name not checked: {host}:{port} is listed in "
+                                     "AUTOTEST_TLS_NAME_EXCEPTIONS. The certificate is genuine (chain and dates "
+                                     f"verified) but issued for another name ({exc.verify_message}). The browser "
+                                     "accepts only this certificate's key; use the server's real host name to "
+                                     "remove the exception.", ms, name_exception=True))
+            elif fault:
                 checks.append(_check("TLS", "failed", f"The certificate does not verify: {fault}. Browsers refuse "
                                      "the site with a security warning; AutoTest never continues past it.", ms))
                 return skip("HTTP", "Health endpoints")
-            verified = False
-            checks.append(_check("TLS", "warning", f"Python could not verify the certificate ({exc.verify_message}). "
-                                 "If the site uses a company certificate authority, the browser may still trust it; "
-                                 "set AUTOTEST_CA_BUNDLE to that CA's PEM file to verify it here. Exploring will show "
-                                 "whether the browser accepts it.", ms))
+            else:
+                checks.append(_check("TLS", "warning", f"Python could not verify the certificate ({exc.verify_message}). "
+                                     "If the site uses a company certificate authority, the browser may still trust it; "
+                                     "set AUTOTEST_CA_BUNDLE to that CA's PEM file to verify it here. Exploring will show "
+                                     "whether the browser accepts it.", ms))
         except (OSError, ssl.SSLError, KeyError, ValueError) as exc:
             checks.append(_check("TLS", "failed", f"TLS handshake failed: {exc}.", (time.monotonic() - started) * 1000))
             return skip("HTTP", "Health endpoints")

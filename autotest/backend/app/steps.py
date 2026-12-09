@@ -45,8 +45,11 @@ def _text_corpus(screens: list[Screen]) -> str:
         return _CORPUS_CACHE[key]
     parts = []
     for s in screens:
-        parts += [s.title, *s.headings, s.aria_snapshot, *(e.label for e in s.elements), *s.texts, *s.appeared]
-    corpus = _norm(" \n ".join(p for p in parts if p))
+        parts += [s.title, *s.headings, *(s.aria_snapshot or "").splitlines(), *(e.label for e in s.elements),
+                  *s.texts, *s.appeared]
+    # one entry per element/line, joined by a character no expected text contains: a text that only exists by
+    # running two separate elements together ("Welcome, Admin." + "Choose a role") is never on the page as such
+    corpus = "\x1e".join(_norm(p) for p in parts if p)
     if len(_CORPUS_CACHE) > 512:
         _CORPUS_CACHE.clear()
     _CORPUS_CACHE[key] = corpus
@@ -212,6 +215,7 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
     start: str | None = None
     current: str | None = None
     last_fill: dict[str, str] = {}  # element id -> last literal value filled/selected
+    chosen_options: list[str] = []  # options this case selected (re-finding one as text proves nothing)
     acted = False  # an action happened since the case opened its screen
     wrote = False  # a state-changing action happened
     pending_action: str | None = None  # last action not yet followed by an assertion
@@ -265,6 +269,9 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
             text = (step.value or "").strip()
             if not text:
                 issues.append(f"{where}: expected text is empty.")
+            elif _norm(text) in {_norm(v) for v in chosen_options}:
+                issues.append(f"{where}: '{text[:60]}' is the option this case just chose; finding it again proves "
+                              "nothing about what the choice did (check what changed, or use expect_value).")
             elif _norm(text) not in corpus:
                 issues.append(f"{where}: text '{text[:60]}' was never seen during exploration "
                               "(unsupported assumption about the page).")
@@ -364,6 +371,9 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
                 issues.append(f"{where}: {el.kind} '{el.label}' cannot be filled.")
             if el.disabled:
                 issues.append(f"{where}: '{el.label}' was observed disabled.")
+            if el.readonly:
+                issues.append(f"{where}: '{el.label}' is read-only; nothing can be typed into it "
+                              "(check what it shows with expect_value instead).")
             if el.sensitive and step.value == "" and not step.secret_env:
                 pass  # leaving a credential field empty is fine: no secret involved
             elif el.sensitive:
@@ -384,6 +394,7 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
             elif el.options and step.value not in el.options:
                 issues.append(f"{where}: option '{step.value}' does not exist.")
             else:
+                chosen_options.append(step.value or "")
                 current = state_after(screens, current, el.id, "select", step.value) or current
         elif step.action == "press":
             if step.value not in PRESS_KEYS:

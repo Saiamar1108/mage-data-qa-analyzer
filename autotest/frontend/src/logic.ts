@@ -229,6 +229,7 @@ export function gapRows(g?: CoverageGaps | null): { what: string; total: number;
     row('Search pages never opened (limit reached)', g.unvisited_searches, s),
     row('Filter/sort results never opened', g.unexplored_filters, s),
     row('Pages whose menus/tabs/controls were not tried', g.unprobed_controls, (x) => `${x.path} (${x.controls} control${x.controls === 1 ? '' : 's'})`),
+    row('Controls whose try failed to run (not tested)', g.failed_probes, (x) => `${x.path} (${x.controls}: ${x.examples.join(', ')}; ${x.reason})`),
     row('Links deeper than the depth limit', g.too_deep, s),
     row('Pages with more controls than were tried', g.trigger_capped, (x) => `${x.path} (${x.tried} of ${x.controls})`),
     row('Pages with more elements than the per-page limit', g.element_capped, (x) => `${x.path} (first ${x.limit} kept)`),

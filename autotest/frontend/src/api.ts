@@ -100,6 +100,7 @@ export interface CoverageGaps {
   limits?: { max_screens: number; max_depth: number; time_budget_s: number }
   unvisited_pages?: GapList<string>; unvisited_searches?: GapList<string>; unexplored_filters?: GapList<string>
   unprobed_controls?: GapList<{ path: string; controls: number }>; too_deep?: GapList<string>
+  failed_probes?: GapList<{ path: string; controls: number; examples: string[]; reason: string }>
   trigger_capped?: GapList<{ path: string; controls: number; tried: number }>
   element_capped?: GapList<{ path: string; limit: number }>
   no_locator?: GapList<{ path: string; controls: number; examples: string[] }>

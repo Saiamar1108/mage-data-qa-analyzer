@@ -32,7 +32,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
-from . import dates, locators, masking, samples
+from . import approute, browserstate, dates, locators, masking, samples, tlspin
 from .egress import EgressProxy, summarize_blocked
 from .models import Element, Screen
 from .safety import (
@@ -160,6 +160,7 @@ def explore(
     stop_reason: str | None = None  # time_limit | bot_challenge (screen_limit is worked out at the end)
     missed: dict[str, Any] = {"unsafe_links": {}, "template_skipped": {}, "login_redirects": [], "off_origin": [],
                               "depth_limited": {}, "element_capped": [], "trigger_capped": [], "unprobed": {},
+                              "failed_probes": {},
                               "no_locator": [], "foreign_frames": {}, "no_sample": {}, "deeper_states": {}}
     probe_queue: deque[tuple[Screen, _Extracted, int]] = deque()  # full coverage: pages first, probes after
     pending_probes: deque[tuple] = deque()  # probes of a page taken from probe_queue and not tried yet
@@ -191,7 +192,7 @@ def explore(
     # Every browser connection goes through the egress proxy: route handlers do not see redirect hops.
     egress = EgressProxy.for_origin(origin)
     with egress, sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True, proxy=egress.playwright_proxy())
+        browser = pw.chromium.launch(headless=True, proxy=egress.playwright_proxy(), args=tlspin.launch_args(origin))
         read_only = write_route_handler(origin, [])  # exploration itself is always read-only
         net = NetTracker(kinds=("fetch", "xhr"))  # API requests not finished yet (full coverage waits for them)
 
@@ -204,6 +205,7 @@ def explore(
 
         def new_page():
             ctx = browser.new_context(**(context_options or DEFAULT_CONTEXT), storage_state=storage_state)
+            browserstate.apply(ctx, storage_state)
             ctx.route("**/*", guard)
             ctx.on("page", lambda p: p.close() if len(ctx.pages) > 1 else None)  # no popups
             net.attach(ctx)
@@ -232,7 +234,7 @@ def explore(
 
         def load(url: str, pg=None):
             pg = pg or page
-            response = pg.goto(url, wait_until="domcontentloaded")
+            response = approute.goto(pg, url)  # in-app routing when the server only serves the app's entry page
             if full:  # live feeds keep the network busy: wait for API answers, then for the content to settle
                 try:
                     pg.wait_for_load_state("load", timeout=10000)  # scripts ran: the app has started its requests
@@ -322,7 +324,8 @@ def explore(
                     if peer:
                         drag_targets[peer.id] = peer
                         out.append((el, "drag", peer.id))
-                elif el.kind in ("input", "textarea") and (el.input_type or "text") not in ("hidden",):
+                elif el.kind in ("input", "textarea") and (el.input_type or "text") not in ("hidden",) \
+                        and not el.readonly:  # a read-only field (e.g. a date picker's text box) takes no typing
                     out.append((el, "fill", ""))
                     good_date = dates.valid_sample(el)
                     if good_date:  # a date in the field's own format: does the (custom) picker take it?
@@ -433,6 +436,14 @@ def explore(
                         trig.target_screen_id = state_id
                 except PlaywrightError as exc:
                     log.info("Trigger %s failed: %s", trig.id, str(exc).splitlines()[0][:120])
+                    probe_failed(screen, trig, exc)
+
+        def probe_failed(screen: Screen, trig: Element, exc) -> None:
+            """A control whose try could not run (page did not load, click timed out...): it was not tested, and
+            the report says so instead of dropping it."""
+            gap = missed["failed_probes"].setdefault(screen.path, {"path": screen.path, "controls": set(),
+                                                                   "reason": str(exc).splitlines()[0][:140]})
+            gap["controls"].add(trig.label or trig.id)
 
         def open_probe_page() -> dict:
             """A browser context of its own for one probe (same session), with its own record of the API requests
@@ -448,6 +459,7 @@ def explore(
                 read_only(route)
 
             ctx = browser.new_context(**(context_options or DEFAULT_CONTEXT), storage_state=storage_state)
+            browserstate.apply(ctx, storage_state)
             slot["ctx"] = ctx
             ctx.route("**/*", guard_one)
             ctx.on("page", lambda p: p.close() if len(ctx.pages) > 1 else None)  # no popups
@@ -509,7 +521,7 @@ def explore(
                     slots.append(slot)
                     try:
                         slot.update(open_probe_page())
-                        slot["pg"].goto(screen.url, wait_until="domcontentloaded")
+                        approute.goto(slot["pg"], screen.url)
                     except PlaywrightError as exc:
                         slot["error"] = exc
                 live = [sl for sl in slots if not sl["error"]]
@@ -634,6 +646,7 @@ def explore(
                 return
             if sl["error"]:
                 log.info("Trigger %s failed: %s", trig.id, str(sl["error"]).splitlines()[0][:120])
+                probe_failed(screen, trig, sl["error"])
                 return
             if sl.get("wrote"):
                 # It tried to change server state: not an in-page effect. Generated cases treat it as a write
@@ -698,6 +711,7 @@ def explore(
                                  lambda: len(sl["blocked"]) > sl["writes_before"], pg, sl["net"])
             except PlaywrightError as exc:
                 log.info("Trigger %s failed: %s", trig.id, str(exc).splitlines()[0][:120])
+                probe_failed(screen, trig, exc)
 
         def second_click(screen: Screen, trig: Element, loc, state_id: str, appeared: list[str],
                          wrote: Callable[[], bool], page, net: NetTracker) -> None:
@@ -1030,6 +1044,9 @@ def _coverage_gaps(stop_reason, queue, deferred, missed, queued_keys, *,
         "unexplored_filters": capped([f"{_route_path(u)} ({via.get('field')}={via.get('value')})"
                                       for u, _d, via in deferred]),
         "unprobed_controls": capped([{"path": k, "controls": v} for k, v in unprobed.items()]),
+        "failed_probes": capped([{"path": g["path"], "controls": len(g["controls"]),
+                                  "examples": sorted(g["controls"])[:5], "reason": g["reason"]}
+                                 for g in missed["failed_probes"].values()]),
         "too_deep": capped(depth),
         "trigger_capped": capped(missed["trigger_capped"]),
         "element_capped": capped(missed["element_capped"]),
@@ -1064,6 +1081,7 @@ def _discover_write_states(browser, screens, origin, write_scope, out_dir, key_t
         performed += 1
         report(f"Approved write: '{action.label}' on {screen.path}")
         context = browser.new_context(**(context_options or DEFAULT_CONTEXT), storage_state=storage_state)
+        browserstate.apply(context, storage_state)
         context.route("**/*", write_route_handler(origin, write_scope))
         page = context.new_page()
         page.on("dialog", lambda d: d.dismiss())

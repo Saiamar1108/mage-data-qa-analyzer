@@ -38,6 +38,7 @@ class Element(BaseModel):
     destructive: bool = False  # never clicked by exploration or generated tests
     sensitive: bool = False  # passwords etc.: values must come from env vars
     disabled: bool = False  # observed disabled during exploration (e.g. a "Sold out" button)
+    readonly: bool = False  # a read-only field (e.g. a username shown for an existing user): never typed into
     # Clicking it changes server state: a submit of a POST form, or a link to a state-changing URL
     # (e.g. /cart/change?quantity=0). Such cases need approved write mode and a verification step.
     writes: bool = False

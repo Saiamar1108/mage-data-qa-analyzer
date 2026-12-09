@@ -279,15 +279,35 @@ def sign_in(login_url: str, origin: str, username: str, password: str, *, contex
 
     try:
         with sync_playwright() as pw:
-            browser = (launch or pw.chromium.launch)(headless=True)
+            from . import tlspin
+
+            pin = tlspin.launch_args(login_url)
+            browser = (launch or pw.chromium.launch)(headless=True, **({"args": pin} if pin else {}))
             try:
                 context = browser.new_context(**(context_options or {}))
                 # Only payment providers are blocked: signing in is a POST and must go through.
                 context.route("**/*", lambda r: r.abort() if is_payment_url(r.request.url) else r.continue_())
                 page = context.new_page()
-                page.goto(login_url, wait_until="domcontentloaded")
+                started = time.monotonic()
+                try:
+                    page.goto(login_url, wait_until="domcontentloaded")
+                except PlaywrightError as exc:
+                    if "Timeout" not in str(exc):
+                        raise
+                    fail(f"The login page did not finish loading in {time.monotonic() - started:.0f} s (a slow or "
+                         "interrupted connection to the site?). Nothing was typed. Try again when the site loads "
+                         "normally in a browser.")
                 settle(page)
-                found = page.evaluate(_PROBE_JS)
+                # single-page apps draw the form after their scripts have loaded: give it the sign-in time limit
+                deadline = time.monotonic() + timeout_s
+                while (found := page.evaluate(_PROBE_JS))["pw"] is None and found["user"] is None \
+                        and time.monotonic() < deadline:
+                    page.wait_for_timeout(500)
+                if found["pw"] is None and found["user"] is None and \
+                        page.evaluate("() => document.readyState") != "complete":
+                    fail(f"The login page was still loading after {time.monotonic() - started:.0f} s (a slow "
+                         "connection to the site?), so its form never appeared. Nothing was typed. Try again when the "
+                         "site loads normally in a browser.")
                 if found["pw"] is None and found["user"] is not None and username:
                     # two-step login: username first, the password field appears on the next step
                     same_origin(page)
@@ -310,7 +330,9 @@ def sign_in(login_url: str, origin: str, username: str, password: str, *, contex
                 _submit(page, found)
                 _wait_signed_in(page, timeout_s, fail)
                 settle(page)
-                return context.storage_state()
+                from . import browserstate
+
+                return browserstate.capture(context)  # cookies, local storage and the tab's session storage
             finally:
                 browser.close()
     except CredentialError:

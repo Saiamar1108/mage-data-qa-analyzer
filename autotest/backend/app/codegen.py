@@ -96,8 +96,49 @@ def check_signed_in(page, path):
         blocked("session_expired", f"Signed out: {{path}} redirected to the login page; the saved session expired.")
 
 
+APP_ENTRY = os.environ.get("AUTOTEST_APP_ENTRY") or None  # server only serves the app's entry page
+
+
+def open_in_app(page, path):
+    """Open the app's entry page, then let the app's own router show `path` (as the Back button does). The server
+    of this app redirects direct loads of inner pages; exploring found this and opened pages the same way."""
+    from urllib.parse import urlsplit
+    response = page.goto(BASE_ORIGIN + APP_ENTRY, wait_until="domcontentloaded")
+    for state in ("load", "networkidle"):
+        try:
+            page.wait_for_load_state(state, timeout=10000)
+        except Exception:
+            pass
+    want = path.split("?")[0].split("#")[0].rstrip("/")
+    if (urlsplit(page.url).path or "/").rstrip("/") != want:
+        content = "() => document.body ? document.body.innerText + '|' + document.body.children.length : ''"
+        before = page.evaluate(content)
+        page.evaluate("p => {{ history.pushState(null, '', p); "
+                      "dispatchEvent(new PopStateEvent('popstate', {{state: null}})); }}", path)
+        try:  # the app's router loads the page's code first: wait for it to re-render
+            page.wait_for_function(f"before => ({{content}})() !== before", arg=before, timeout=10000, polling=200)
+        except Exception:
+            pass
+        try:  # the first change is often a loading state: wait until the page stops changing for a second
+            page.wait_for_function(
+                "([read, quiet]) => {{ const now = (new Function('return ' + read))()(), t = performance.now();"
+                " if (window.__autotestLast !== now) {{ window.__autotestLast = now; window.__autotestSince = t; }}"
+                " return t - window.__autotestSince >= quiet; }}", arg=[content, 1000], timeout=10000, polling=200)
+        except Exception:
+            pass
+        for state in ("load", "networkidle"):
+            try:
+                page.wait_for_load_state(state, timeout=10000)
+            except Exception:
+                pass
+    return response
+
+
 def goto(page, path):
-    response = page.goto(BASE_ORIGIN + path, wait_until="domcontentloaded")
+    if APP_ENTRY and path.split("?")[0].split("#")[0].rstrip("/") != APP_ENTRY.rstrip("/"):
+        response = open_in_app(page, path)
+    else:
+        response = page.goto(BASE_ORIGIN + path, wait_until="domcontentloaded")
     check_bot_challenge(page)
     check_signed_in(page, path)
     if response is not None:
@@ -154,23 +195,39 @@ def expect_changed(locator, start_text):
     expect(locator.first).not_to_have_text(start_text)
 
 
+# The page's own validation marks a field invalid: the standard aria-invalid, or the classes form libraries set
+# (Angular ng-invalid once the field was changed). Used when the browser cannot judge, e.g. a pattern attribute
+# that is not a valid regular expression in current browsers is ignored by them.
+PAGE_INVALID_JS = ("el => el.getAttribute('aria-invalid') === 'true' || "
+                   "(el.classList.contains('ng-invalid') && el.classList.contains('ng-dirty'))")
+
+
 def expect_validity(locator, valid, entered=None):
     """valid=False passes when the field does not accept the value as entered: the browser flags it invalid,
-    or the page corrected it (a quantity of 0 clamped to 1). Correcting is a legitimate way to reject."""
+    the page's own validation marks it invalid, or the page corrected it (a quantity of 0 clamped to 1)."""
     actual = locator.evaluate("el => el.checkValidity()")
     message = locator.evaluate("el => el.validationMessage")
     if not valid and actual and entered is not None:
         now = locator.input_value()
+        if now == entered and locator.evaluate(PAGE_INVALID_JS):
+            return  # rejected by the application's validation, not the browser's
         assert now != entered, (f"Expected {{entered!r}} to be rejected; the field accepted it "
-                                "(browser says valid and the value was kept)")
+                                "(browser says valid, the page does not mark it invalid, and the value was kept)")
         return
     state = "valid" if valid else "invalid"
     assert actual is valid, f"Expected field to be {{state}}; browser says: {{message or 'valid'}}"
 
 
-def expect_field_value(locator, value):
-    actual = locator.evaluate(
-        "el => el.tagName === 'SELECT' ? (el.selectedOptions[0] ? el.selectedOptions[0].text.trim() : '') : el.value")
+def expect_field_value(locator, value, timeout_s=5.0):
+    """Waits like Playwright's own checks: apps often fill a field only after the server answers."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        actual = locator.evaluate(
+            "el => el.tagName === 'SELECT' ? (el.selectedOptions[0] ? el.selectedOptions[0].text.trim() : '') "
+            ": el.value")
+        if actual == value or time.monotonic() > deadline:
+            break
+        time.sleep(0.2)
     assert actual == value, f"Expected value {{value!r}}, found {{actual!r}}"
 
 
@@ -252,6 +309,8 @@ HEADLESS = os.environ.get("AUTOTEST_HEADED") != "1"
 TEST_TIMEOUT_S = int(os.environ.get("AUTOTEST_TEST_TIMEOUT_S", "90"))
 RESULTS = Path(os.environ.get("AUTOTEST_RESULTS_FILE", "results.jsonl"))
 PROXY = os.environ.get("AUTOTEST_PROXY")  # AutoTest's egress guard; absent when the suite is run on its own
+# A listed server whose genuine certificate carries another name: accept that one certificate key only
+CERT_PIN = os.environ.get("AUTOTEST_CERT_PIN")
 _w, _, _h = os.environ.get("AUTOTEST_VIEWPORT", "1280x800").partition("x")
 CONTEXT_OPTIONS = {
     "viewport": {"width": int(_w), "height": int(_h)},
@@ -273,8 +332,15 @@ def _in_scope(url):
                for p in WRITE_SCOPE)
 
 
+READ_POSTS = {p.strip() for p in os.environ.get("AUTOTEST_READ_POSTS", "").split(",") if p.strip()}
+
+
 def decide(method, url, resource_type, body=None):
     """Mirror of app.safety.request_decision (the generated suite is self-contained)."""
+    path = urlsplit(url).path or "/"
+    if method.upper() == "POST" and _origin(url) == BASE_ORIGIN and path in READ_POSTS \
+            and not HARD_BLOCKED_PATH.search(path):
+        return None  # a POST the operator listed as a read (AUTOTEST_READ_POSTS)
     if WRITE_MODE == "test_env":
         return own_data_decide(method, url, resource_type, body, BASE_ORIGIN, LEDGER, TELEMETRY)
     host = urlsplit(url).hostname or ""
@@ -308,7 +374,9 @@ class _Browser:
                 pass
             self.browser = None
         if self.browser is None:
-            self.browser = self.pw.chromium.launch(headless=HEADLESS, **({"proxy": {"server": PROXY}} if PROXY else {}))
+            self.browser = self.pw.chromium.launch(
+                headless=HEADLESS, **({"proxy": {"server": PROXY}} if PROXY else {}),
+                args=[f"--ignore-certificate-errors-spki-list={CERT_PIN}"] if CERT_PIN else [])
             self.launches += 1
             self.suspect = False
         return self.browser
@@ -333,6 +401,20 @@ def browsers():
                 pass
 
 
+def restore_session_storage(context, state_file):
+    """The saved login's session storage (kept per browser tab, so not in Playwright's state), put back in every
+    page before the application's scripts run; existing values are left alone."""
+    try:
+        saved = json.loads(Path(state_file).read_text()).get("autotest_session_storage") if state_file else None
+    except (OSError, ValueError):
+        saved = None
+    if saved:
+        context.add_init_script(
+            "(saved => { try { const items = saved[location.origin]; if (!items) return;"
+            " for (const [k, v] of Object.entries(items)) { if (sessionStorage.getItem(k) === null)"
+            " sessionStorage.setItem(k, v); } } catch (e) {} })(" + json.dumps(saved) + ");")
+
+
 @pytest.fixture()
 def page(browsers, request):
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
@@ -343,6 +425,7 @@ def page(browsers, request):
     browser = browsers.get()
     context = browser.new_context(**CONTEXT_OPTIONS,  # fresh context = isolated session
                                   storage_state=state if state and Path(state).exists() else None)
+    restore_session_storage(context, state)
 
     def body_of(req):
         try:

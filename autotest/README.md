@@ -361,7 +361,7 @@ To watch AutoTest sign in by itself (no verification code), use DemoShop's staff
 2. Start a run on `http://127.0.0.1:8100/staff.html` with that session and **Full coverage**. The staff area has a
    three-level Reports menu and a three-step stock request form, so it also shows the multi-step exploring.
 
-Tests (backend 378, including real Playwright crawls, sessions and execution against DemoShop; frontend 22):
+Tests (backend 406, including real Playwright crawls, sessions and execution against DemoShop; frontend 22):
 
 ```bash
 cd autotest/backend && .venv/bin/python -m pytest -q
@@ -437,5 +437,30 @@ These are upper-bound numbers from a small deterministic fixture.
 - Tests that create, edit or delete records run one at a time (read-only tests run in parallel). The dashboard has no login of its own: keep it on localhost.
 - The authorization checkbox is an attestation; domain ownership is not verified.
 - **Controls:** effects inside iframes are not observed (frame controls get no effect-based tests); one level of iframes; closed shadow roots are invisible; upload types other than CSV, TXT, JSON, PNG and PDF are listed, not tried; one drag per list, none between lists; create forms in test-environment mode do not attach files. The new control types were tested on a synthetic page, not yet on a real component library.
+- **Certificates:** AutoTest never clicks through a certificate warning. One exception, set by you: an internal app
+  reached by IP address whose genuine certificate is issued for its host name. List it exactly in
+  `AUTOTEST_TLS_NAME_EXCEPTIONS` (`host:port`, e.g. `10.0.0.5:8443`, no wildcards). For that server only, AutoTest
+  verifies the certificate's chain and dates, then lets its browsers accept exactly that certificate's key. Any other
+  certificate there or anywhere else is still refused, and the infrastructure check reports the exception as a
+  warning in every run. Prefer the server's real host name, which needs no exception. Internal addresses must also be
+  allowed in `AUTOTEST_ALLOWED_PRIVATE_NETS`. Machine-specific settings like these belong in `autotest/.env`
+  (git-ignored).
+- **Single-page apps:** a saved login also keeps the browser tab's session storage (some apps, like the Mage Data
+  app, keep part of their sign-in there), and AutoTest puts it back in every page it opens. When the server only
+  serves the app's entry page and redirects direct links to inner pages (Mage sends `/mage/screen/users` to a broken
+  `http://…/mage/login`), AutoTest opens the entry page and lets the app's own router show the page; the page counts
+  as opened only if the app re-renders it. The redirect is reported as a finding, because people who refresh or
+  bookmark an inner page hit it.
+- **Field checks:** read-only fields (e.g. a username shown for an existing user) get no typing tests. A "rejects"
+  check also accepts the page's own invalid marking (`aria-invalid`, Angular `ng-invalid`), for fields whose HTML
+  `pattern` is ignored by browsers; checks of a field's value wait up to 5 s for the server's answer.
+- **Reads sent as POST:** some apps fetch lists with POST (Mage: `/mage/License/getAllLicenseList`). Read-only
+  exploring and tests block every POST, so such a page shows no data. List those exact paths in
+  `AUTOTEST_READ_POSTS` (comma separated, no wildcards; checkout/payment/delete/logout paths are refused) and only
+  they are let through; every run's report names them.
+- **Nothing dropped silently:** a control whose try could not run (page did not load, click timed out) is listed
+  under Not explored with the reason. A login page that is still loading is reported as slow, not as a wrong URL.
+- **Case review** also rejects typing into read-only fields, "checking" a dropdown by finding the option just
+  chosen, and expected text that only exists by joining two separate elements.
 - **Infrastructure:** databases and internal services are never contacted; their state is only what the application's health endpoint says. Only the target's own port is checked.
 - **SSRF protection covers the browser, not everything.** Every browser connection goes through AutoTest's egress proxy, which refuses internal addresses after DNS resolution. The generated suite only gets the proxy when AutoTest runs it: a downloaded suite run on its own has no egress guard (`environment.json` records `egress_guard`).

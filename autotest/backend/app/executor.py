@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Callable
 
-from . import logclass, masking
+from . import logclass, masking, tlspin
 from .egress import EgressProxy
 from .jobs import JobCancelled
 from .models import TestCase, TestResult
@@ -397,6 +397,9 @@ def execute(
         artifacts = suite_dir / "artifacts" / f"attempt-{attempt}"
         artifacts.mkdir(parents=True, exist_ok=True)
         env = {**_child_env(artifacts, action_timeout_ms, nav_timeout_ms, write_scope, write_mode), **(extra_env or {})}
+        pin = tlspin.launch_args(origin) if origin else []
+        if pin:  # a listed server (AUTOTEST_TLS_NAME_EXCEPTIONS): its one verified certificate key
+            env["AUTOTEST_CERT_PIN"] = pin[0].split("=", 1)[1]
         batch = selected if selected is not None else [names[c.id] for c in runnable]
         parsed, output, tags = _run_attempt(suite_dir, attempt, batch, selected is None, writing, workers, env,
                                             timeout_s, cancel, egress_origin)
