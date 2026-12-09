@@ -1160,3 +1160,65 @@ First runs against the Mage app explored one screen. Causes found and fixed, eac
 Result on the Mage app (run with Gemini + rules): 6 admin pages, 60 screens, 259 tests; 234 passed, 14 failures are
 real accessibility findings (unlabelled dropdowns), 8 were bad or timing-sensitive tests (now mostly rejected).
 
+
+## Phase 8i — Deeper Mage coverage: clickable non-buttons and create panels (built)
+
+What run 35 left out on the Mage app, and what was added (tests: `test_m36_panels.py`, a local single-page app built
+like Mage's admin pages, with its quirks):
+
+* **Clickable non-buttons** (`extraction.py`): Mage's lists are `div.list-group-item`s and its row actions `<i>`
+  icons, which have no button role. Full coverage now collects elements with a pointer cursor (outermost only, up to
+  150 per page), names icons from their class (`fa-trash` → "Delete (icon)", destructive, never clicked) and reports
+  icon-only controls without an accessible name. Repeated row controls use row-scoped locators (`tr:has(> td:text-is
+  ("Administrator")) select`), tried on 3 rows; list items on `AUTOTEST_LIST_SAMPLE` (5); the rest are listed as
+  "represented by the first rows". `AUTOTEST_MAX_CHAIN` makes the depth of full coverage configurable (1–8).
+* **Create panels** (`panelflow.py`): Mage creates roles in a details panel on the same page, sends JSON, and deletes
+  without a confirmation. The flow: refused saves (empty, special, too long) with every write blocked; create with
+  every field filled (date pickers clicked); found again after a reload; selected (Mage selects its first record by
+  itself and loads details twice: retried, then a quiet wait); saved values compared; renamed; deleted; duplicate
+  name refused; leftovers swept. The write guard learns a record id only from a response that names the record
+  `autotestx…` (`Ledger.learn_record`), so an update or delete can only reach AutoTest's own record. The generated
+  tests do the same steps with lazy Playwright locators (the script validator forbids lambdas; it was not relaxed).
+* Mage behaviour seen on the way (reported as findings, not worked around): "Showing 18 of 17" after a create, the
+  panel switches to Administrator after a create, delete asks no confirmation, the list is not refreshed after a
+  delete, typed values reach the model only on blur, a browser reload of an inner page breaks routing.
+
+## Phase 8j — Operations: scheduled runs, backups, monitoring (built)
+
+* **Scheduler** (`scheduler.py`, migration 7 `schedules`, `monitor_state`): a thread in the API process, 30 s tick.
+  A due slot is claimed with a conditional UPDATE, so it fires once even with two processes; a slot missed while the
+  server was down fires once. Kinds: re-run a reviewed run's approved cases (`Pipeline.rerun`, nothing generated or
+  approved), or explore and generate (stops for review unless approve-by-schedule, which the run records). Signs in
+  with a saved login first; a failed sign-in is the outcome, no run starts. The outcome compares with the previous
+  run: newly failing and fixed tests.
+* **Backups** (`backup.py`): SQLite online backup + `integrity_check`, rotation, the vault key included unless told
+  otherwise (documented: as private as the data folder), optional run artifacts, restore command that first saves
+  what it replaces and writes through SQLite's backup API (copying files under a WAL database corrupted it in a test).
+* **Monitoring** (`monitor.py`, `/api/monitor`, Monitoring page): database/schema, disk, backup age and failures,
+  scheduler heartbeat, stuck queue, schedule errors/regressions/overdue slots, TCP reachability of scheduled targets,
+  recent runs. Alerts to an https webhook once per alert, only if configured.
+* Tests: `test_m37_ops.py` (18): cadences, claiming, re-run outcome comparison, failed sign-in, review vs
+  auto-approve, backup rotation/restore/damaged backup, daily backup once per slot, alert derivation, webhook
+  once-only and https-only, the API.
+* Trade-off: the scheduler runs inside the API process (no separate service to deploy). It does not run while the
+  API is down, and a second API process would run its own scheduler (safe thanks to the claim, but duplicated work
+  for follow-ups). A dedicated worker service is the next step if AutoTest is run by more than one team.
+
+Result on the Mage app (run 36, full coverage, Gemini + rules, test-environment mode), compared with run 35:
+
+| | Run 35 | Run 36 |
+|---|---|---|
+| Screens explored | 60 | 84 |
+| Test cases (automated + manual) | 262 | 288 (282 + 6) |
+| Executed / passed | 259 / 234 | 282 / 261 |
+| Failed | 22 | 20 |
+
+* 18 of the 20 failures are real accessibility findings: unlabelled dropdowns and icon-only Edit/Delete/Sort
+  controls without an accessible name. Some Gemini cases add that check to a case whose title is about something
+  else ("Password Lifespan field accepts numeric inputs"), so the title understates why it failed.
+* 2 were AutoTest's: a state reached by choosing "Service User" was undone by Mage's late second load of the user's
+  details. Generated tests now choose again until the page keeps the option (`choose`); both cases pass on Mage
+  (run 37).
+* 1 skipped, not passed: a Gemini case needs a test password that was not provided.
+* The Roles panel was created, checked, renamed, deleted and refused as a duplicate; nothing was left behind. The
+  Statements panel has no Delete, so only its refused saves are tested.

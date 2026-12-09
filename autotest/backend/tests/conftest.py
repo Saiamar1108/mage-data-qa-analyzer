@@ -15,8 +15,12 @@ DEMO_DIR = BACKEND / "demo_site"
 os.environ.setdefault("AUTOTEST_ALLOWED_HOSTS", "localhost,127.0.0.1,::1,testserver")
 # Machine-specific settings in autotest/.env (internal address, certificate exceptions) never reach the tests:
 # an empty value is kept by load_dotenv(override=False).
-for _local in ("AUTOTEST_ALLOWED_PRIVATE_NETS", "AUTOTEST_TLS_NAME_EXCEPTIONS", "AUTOTEST_CA_BUNDLE", "AUTOTEST_READ_POSTS"):
+for _local in ("AUTOTEST_ALLOWED_PRIVATE_NETS", "AUTOTEST_TLS_NAME_EXCEPTIONS", "AUTOTEST_CA_BUNDLE", "AUTOTEST_READ_POSTS",
+               "AUTOTEST_ALERT_WEBHOOK"):
     os.environ.setdefault(_local, "")
+# No background scheduler or daily backup inside the test process (tests that need them start them).
+os.environ.setdefault("AUTOTEST_SCHEDULER", "0")
+os.environ.setdefault("AUTOTEST_BACKUPS", "0")
 
 
 def _free_port() -> int:

@@ -201,6 +201,13 @@ def _handlers(origin: str, ledger: writeguard.Ledger, blocked: list[str], dialog
     def learn(resp) -> None:
         req = resp.request
         body = _post_data(req)
+        if req.method.upper() == "GET" and urlsplit(req.url).netloc == urlsplit(origin).netloc \
+                and "json" in (resp.headers.get("content-type") or ""):
+            try:
+                ledger.learn_record(req.url, resp.text())
+            except PlaywrightError:
+                pass
+            return
         if req.method.upper() in writeguard.SAFE_METHODS or not body or not writeguard.OWN_MARK.search(body):
             return
         text = None
@@ -725,6 +732,9 @@ def _thing(screen: Screen) -> str:
 
 def cases(screens: list[Screen]) -> list[tuple[str, TestCaseDraft, str]]:
     """(screen_id, draft, 'lifecycle') for every observed lifecycle that ends with a delete."""
+    from . import panelflow  # single-page apps: list + details panel (recorded with kind 'panel')
+    panel_cases = [c for s in screens if (s.lifecycle or {}).get("kind") == "panel" for c in panelflow.cases(s)]
+    screens = [s for s in screens if (s.lifecycle or {}).get("kind") != "panel"]
     out = []
     for screen in screens:
         rec = screen.lifecycle
@@ -803,7 +813,7 @@ def cases(screens: list[Screen]) -> list[tuple[str, TestCaseDraft, str]]:
                 preconditions=pre + (["The test first adds its own record, then saves the same name again."]
                                      if v["kind"] == "duplicate" else []),
                 test_data=_variant_data(v, fname)), "lifecycle"))
-    return out
+    return panel_cases + out
 
 
 _VARIANT_CATEGORY = {"duplicate": "validation", "too_long": "boundary", "bad_format": "invalid_input",
@@ -894,6 +904,9 @@ def _variant(rec: dict | None, stage: str) -> dict | None:
 
 def validate(case, screens_by_id: dict[str, Screen]) -> list[str]:
     """A lifecycle case must replay stages that were observed, in order, and end by deleting its record."""
+    if any(str(s.value or "").startswith("panel:") for s in case.steps if s.action == "lifecycle"):
+        from . import panelflow
+        return panelflow.validate(case, screens_by_id)
     steps = case.steps
     if not steps or steps[0].action != "goto":
         return ["First step must be 'goto'."]
@@ -935,6 +948,9 @@ def validate(case, screens_by_id: dict[str, Screen]) -> list[str]:
 
 
 def describe(stage: str, screen: Screen | None) -> str:
+    if str(stage or "").startswith("panel:"):
+        from . import panelflow
+        return panelflow.describe(stage, screen)
     where = (screen.lifecycle or {}).get("list_path", "the list") if screen else "the list"
     c = _creation(screen.lifecycle if screen else None, stage)
     if c:
@@ -990,6 +1006,9 @@ def _fill_lines(rec: dict, elements: dict[str, Element], overrides: dict | None,
 
 def render(case, screen: Screen, elements: dict[str, Element]) -> list[str]:
     """Body lines of a lifecycle test (indented by the caller). Literals are repr()'d."""
+    if any(str(s.value or "").startswith("panel:") for s in case.steps if s.action == "lifecycle"):
+        from . import panelflow
+        return panelflow.render(case, screen, elements)
     rec = screen.lifecycle
     stages = [s.value for s in case.steps[1:]]
     delete = rec["delete"]

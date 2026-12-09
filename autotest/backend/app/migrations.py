@@ -89,6 +89,15 @@ def _m6_run_version(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE runs ADD COLUMN version INTEGER NOT NULL DEFAULT 0")
 
 
+def _m7_schedules(db: sqlite3.Connection) -> None:
+    # scheduled runs (app/scheduler.py): what to run, when, and what the last one found
+    db.execute("""CREATE TABLE schedules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL,
+        cadence TEXT NOT NULL, config TEXT NOT NULL, next_run_at TEXT, last_run_at TEXT, last_run_id INTEGER,
+        last_outcome TEXT, pending TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE monitor_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline", _m1_baseline),
     (2, "audit_log", _m2_audit_log),
@@ -96,6 +105,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (4, "credentials", _m4_credentials),
     (5, "run_connections", _m5_run_connections),
     (6, "run_version", _m6_run_version),
+    (7, "schedules", _m7_schedules),
 ]
 LATEST = MIGRATIONS[-1][0]
 

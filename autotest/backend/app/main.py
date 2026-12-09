@@ -29,7 +29,8 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import connections, migrations, sheets
+from . import backup, connections, migrations, monitor, sheets
+from .scheduler import Scheduler, ScheduleStore, validate_cadence
 from .config import get_settings
 from .db import AuditLog, Store
 from .jobs import QueueFull, RunBusy
@@ -62,6 +63,17 @@ RUNS_DIR = settings.data_dir / "runs"
 RUNS_DIR.mkdir(exist_ok=True)
 
 EMBEDDED_WORKER = os.getenv("AUTOTEST_EMBEDDED_WORKER", "1") != "0"
+SCHEDULER_ON = os.getenv("AUTOTEST_SCHEDULER", "1") != "0"
+schedules = ScheduleStore(DB_PATH)
+
+
+def _monitor_status(check_targets: bool = True) -> dict:
+    return monitor.status(store=store, schedules=schedules, queue=pipeline.queue, data_dir=settings.data_dir,
+                          db_path=DB_PATH, gemini_configured=settings.gemini_configured, scheduler_on=SCHEDULER_ON,
+                          check_targets=check_targets)
+
+
+scheduler = Scheduler(pipeline, schedules, settings.data_dir, alerts=lambda: _monitor_status()["alerts"])
 
 
 @asynccontextmanager
@@ -70,7 +82,10 @@ async def lifespan(_app: FastAPI):
     ``python -m app.worker`` separately and set AUTOTEST_EMBEDDED_WORKER=0."""
     worker = Worker(pipeline).start() if EMBEDDED_WORKER else None
     _app.state.worker = worker
+    if SCHEDULER_ON:
+        scheduler.start()
     yield
+    scheduler.stop()
     if worker:
         worker.stop()
 
@@ -360,6 +375,136 @@ def get_run(run_id: int, request: Request):
     run["test_cases"] = [c.model_dump() for c in store.get_test_cases(run_id)]
     run["results"] = [r.model_dump() for r in store.get_results(run_id)]
     return JSONResponse(jsonable_encoder(run), headers=headers)
+
+
+# ---- scheduled runs ---------------------------------------------------------------------------------
+class ScheduleBody(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    kind: Literal["rerun", "full"]
+    enabled: bool = True
+    cadence: dict
+    run_id: int | None = None  # rerun: the reviewed run whose approved cases are run again
+    url: str | None = Field(default=None, max_length=2000)  # full: as for a new run
+    ai_mode: Literal["rule", "gemini"] = "rule"
+    coverage: Literal["standard", "full"] = "full"
+    write_mode: Literal["read_only", "test_env"] = "read_only"
+    test_env_confirmed: bool = False
+    authorized: bool = False
+    seed_paths: list[str] = Field(default_factory=list, max_length=10)
+    auto_approve: bool = False
+    credential_id: str | None = None
+
+
+def _schedule_config(body: ScheduleBody) -> dict:
+    if body.credential_id and not credentials.get(body.credential_id):
+        fail(400, "That saved login does not exist.")
+    if body.kind == "rerun":
+        run = store.get_run(body.run_id or 0) if body.run_id else None
+        if not run:
+            fail(400, "A re-run schedule needs an existing run (run_id).")
+        if not any(c.status == ReviewStatus.APPROVED and c.automation != "manual" for c in store.get_test_cases(run["id"])):
+            fail(400, f"Run {run['id']} has no approved automated test cases.")
+        return {"run_id": run["id"], "credential_id": body.credential_id}
+    if not body.url or not body.authorized:
+        fail(400, "A full-run schedule needs the site URL and the authorization confirmation.")
+    if body.write_mode == "test_env" and not body.test_env_confirmed:
+        fail(400, "Test-environment mode needs the test-environment confirmation.")
+    if body.ai_mode == "gemini" and not settings.gemini_configured:
+        fail(400, "Gemini is not configured (GEMINI_API_KEY).")
+    return {"url": body.url, "ai_mode": body.ai_mode, "coverage": body.coverage, "write_mode": body.write_mode,
+            "test_env_confirmed": body.test_env_confirmed, "authorized": True, "seed_paths": body.seed_paths,
+            "auto_approve": body.auto_approve, "credential_id": body.credential_id}
+
+
+def _schedule_or_404(sid: int) -> dict:
+    sch = schedules.get(sid)
+    if not sch:
+        fail(404, "Schedule not found")
+    return sch
+
+
+@app.get("/api/schedules")
+def list_schedules():
+    return schedules.list()
+
+
+@app.post("/api/schedules", status_code=201)
+def create_schedule(body: ScheduleBody, request: Request):
+    try:
+        cadence = validate_cadence(body.cadence)
+    except ValueError as exc:
+        fail(400, str(exc))
+    sch = schedules.create(body.name.strip(), body.kind, cadence, _schedule_config(body), body.enabled)
+    _audit(request, "schedule_create", target=f"schedule:{sch['id']}", detail={"kind": body.kind, "when": sch["when"]})
+    return sch
+
+
+@app.put("/api/schedules/{sid}")
+def update_schedule(sid: int, body: ScheduleBody, request: Request):
+    _schedule_or_404(sid)
+    try:
+        cadence = validate_cadence(body.cadence)
+    except ValueError as exc:
+        fail(400, str(exc))
+    from .scheduler import _iso, _now, next_after
+    sch = schedules.update(sid, name=body.name.strip(), kind=body.kind, enabled=body.enabled, cadence=cadence,
+                           config=_schedule_config(body), next_run_at=_iso(next_after(cadence, _now())))
+    _audit(request, "schedule_update", target=f"schedule:{sid}", detail={"enabled": body.enabled})
+    return sch
+
+
+@app.delete("/api/schedules/{sid}")
+def delete_schedule(sid: int, request: Request):
+    _schedule_or_404(sid)
+    schedules.delete(sid)
+    _audit(request, "schedule_delete", target=f"schedule:{sid}")
+    return {"ok": True}
+
+
+@app.post("/api/schedules/{sid}/run", status_code=202)
+def run_schedule_now(sid: int, request: Request):
+    _schedule_or_404(sid)
+    try:
+        scheduler.run_now(sid)
+    except RuntimeError as exc:
+        fail(409, str(exc))
+    _audit(request, "schedule_run_now", target=f"schedule:{sid}")
+    return _schedule_or_404(sid)
+
+
+@app.post("/api/runs/{run_id}/rerun", status_code=201)
+def rerun(run_id: int, request: Request):
+    """Run the approved cases of this run again, as a new run, against the application as it is now."""
+    _run_or_404(run_id)
+    try:
+        new_id = pipeline.rerun(run_id, note="started by hand")
+        pipeline.execute(new_id)
+    except (ValueError, RuntimeError) as exc:
+        fail(400, str(exc))
+    except QueueFull as exc:
+        fail(429, str(exc))
+    _audit(request, "run_rerun", target=f"run:{new_id}", detail={"from": run_id})
+    return _run_or_404(new_id)
+
+
+# ---- monitoring and backups ------------------------------------------------------------------------
+@app.get("/api/monitor")
+def monitor_status():
+    return _monitor_status()
+
+
+@app.get("/api/backups")
+def list_backups():
+    return backup.list_backups(settings.data_dir)
+
+
+@app.post("/api/backups", status_code=201)
+def create_backup(request: Request):
+    man = backup.create(settings.data_dir, reason="dashboard")
+    schedules.set_state("backup_last_result", {"ok": man["ok"], "name": man["name"],
+                                               "at": man["created_at"]})
+    _audit(request, "backup_create", target=f"backup:{man['name']}", outcome="ok" if man["ok"] else "failed")
+    return man
 
 
 # ---- forms that need connection details (field names and credential ids only, never values) --------

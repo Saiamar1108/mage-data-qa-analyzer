@@ -164,6 +164,8 @@ def gap_rows(gaps: dict[str, Any]) -> list[tuple[str, int, list[str]]]:
             "element_capped", lambda x: f"{x['path']} (first {x['limit']} kept)")),
         ("Controls with no unique, stable locator (never guessed)", *items(
             "no_locator", lambda x: f"{x['path']} ({x['controls']}: {', '.join(x['examples'])})")),
+        ("Repeated controls represented by the first rows/items (rest not tried)", *items(
+            "sampled", lambda x: f"{x['path']} ({', '.join(x['examples'])})")),
         ("Embedded frames from another site (never entered)", *items(
             "foreign_frames", lambda x: f"{x['host']} (on {x['path']})")),
         ("Upload fields for file types AutoTest has no sample of", *items(

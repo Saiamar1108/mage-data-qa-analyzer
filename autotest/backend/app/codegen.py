@@ -83,6 +83,18 @@ def settle(page):
     stop_if_write_blocked()
 
 
+def choose(page, field, label):
+    """Choose an option to reach a state, as exploring did. Some apps load a record's details a second time
+    after the page looks ready and put the field back (Mage's user panel did): chosen again, up to 3 times."""
+    for _ in range(3):
+        field.select_option(label=label)
+        settle(page)
+        page.wait_for_timeout(800)
+        if field.evaluate("e => e.selectedOptions.length ? e.selectedOptions[0].text.trim() : ''") == label.strip():
+            return
+    raise AssertionError(f"The page did not keep {{label!r}} chosen")
+
+
 LOGIN_PATH = os.environ.get("AUTOTEST_LOGIN_PATH") or None
 
 
@@ -294,7 +306,7 @@ from playwright.sync_api import sync_playwright
 import autotest_masking as masking
 from autotest_helpers import (BASE_ORIGIN, HARD_BLOCKED_PATH, PAYMENT_HOSTS, SECRET_VALUES, STOP_ON_BLOCKED_WRITE,
                               TELEMETRY, TYPED_SECRET, WRITES_BLOCKED)
-from autotest_lifecycle import CLEANUP, DIALOG, LEDGER
+from autotest_lifecycle import CLEANUP, DIALOG, LEDGER, NO_WRITES
 from autotest_writeguard import OWN_MARK, SAFE_METHODS
 from autotest_writeguard import decide as own_data_decide
 
@@ -435,6 +447,10 @@ def page(browsers, request):
 
     def guard(route):
         req = route.request
+        if NO_WRITES["on"] and _origin(req.url) == BASE_ORIGIN and req.method.upper() not in SAFE_METHODS \\
+                and not (req.method.upper() == "POST" and (urlsplit(req.url).path or "/") in READ_POSTS):
+            NO_WRITES["attempted"].append(f"{req.method} {urlsplit(req.url).path or '/'}")
+            return route.abort()  # a save that must be refused in the browser: nothing may reach the server
         reason = decide(req.method, req.url, req.resource_type, body_of(req))
         if reason is None:
             return route.continue_()
@@ -456,6 +472,13 @@ def page(browsers, request):
         """A create request carrying this test's marker: remember the ids the server returned for it."""
         req = response.request
         body = body_of(req)
+        if WRITE_MODE == "test_env" and req.method.upper() == "GET" and _origin(req.url) == BASE_ORIGIN \\
+                and "json" in (response.headers.get("content-type") or ""):
+            try:
+                LEDGER.learn_record(req.url, response.text())
+            except Exception:
+                pass
+            return
         if WRITE_MODE != "test_env" or req.method.upper() in SAFE_METHODS or _origin(req.url) != BASE_ORIGIN \\
                 or not body or not OWN_MARK.search(body):
             return
@@ -482,6 +505,8 @@ def page(browsers, request):
     SECRET_VALUES.clear()
     LEDGER.clear()
     CLEANUP.clear()
+    NO_WRITES["on"] = False
+    NO_WRITES["attempted"].clear()
     WRITES_BLOCKED.clear()
     STOP_ON_BLOCKED_WRITE["on"] = True
     DIALOG["accept"] = False
@@ -580,16 +605,19 @@ Only records named autotest-xxxxxxxx (created by the test itself) are ever edite
 (autotest_writeguard.decide) aborts any change to a record whose id is not in LEDGER.
 """
 import os
+import re
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect
 
 from autotest_helpers import STOP_ON_BLOCKED_WRITE, goto, settle
-from autotest_writeguard import DIALOG_SELECTOR, FIELD_WITH_VALUE_JS, OWN_MARK, ROW_TOKENS_JS, Ledger
+from autotest_writeguard import (DATE_CELL_JS, DIALOG_SELECTOR, FIELD_WITH_VALUE_JS, NEXT_MONTH, OWN_MARK,
+                                 ROW_TOKENS_JS, Ledger)
 
 LEDGER = Ledger()  # records this test created (ids from its own rows and from the server's create responses)
 DIALOG = {"accept": False}  # accept the next confirm() only right after AutoTest clicked Delete in its own row
 CLEANUP = []  # what clean_up removed or could not remove, written to the test's log
+NO_WRITES = {"on": False, "attempted": []}  # a save that must be refused in the browser: every write is aborted
 
 
 def new_record():
@@ -671,6 +699,164 @@ def clean_up(page, record, list_path, role, label, confirm):
                 DIALOG["accept"] = False
         else:
             CLEANUP.append({"name": name, "removed": False})
+
+# ---- single-page apps: a list, a "Create <thing>" button, a details panel with Save and "Delete <thing>" ----
+CONFIRM = re.compile("^ *(yes|ok|delete|confirm|remove|proceed)", re.I)
+
+
+def panel_record():
+    tag = os.urandom(4).hex()
+    return {"name": "autotestx" + tag, "edited": "autoteste" + tag, "current": "autotestx" + tag,
+            "created": False, "deleted": False, "extra": []}
+
+
+def pick_date(page, field, which):
+    """Open the field's date picker and click today (start) or the last later day shown (end)."""
+    field.click()
+    page.wait_for_timeout(300)
+    label = page.evaluate(DATE_CELL_JS, which)
+    if not label and which == "end":
+        nxt = page.get_by_role("button", name=re.compile(NEXT_MONTH))
+        if nxt.count():
+            nxt.first.click()
+            page.wait_for_timeout(300)
+            label = page.evaluate(DATE_CELL_JS, which)
+    assert label, f"No day could be picked in the date picker ({which})"
+    page.locator("[data-autotest-pick]").first.click()
+    page.wait_for_timeout(200)
+    value = field.input_value()
+    assert value, "The date field stayed empty after picking a day"
+    return value
+
+
+def type_in(field, value):
+    \"\"\"Type, then leave the field: many apps take a typed value only when the field loses focus.\"\"\"
+    field.fill(value)
+    field.blur()
+
+
+def panel_fill(page, spec, name):
+    type_in(spec["name"], name)
+    kept = []
+    for locate, kind, value, roundtrip in spec["fields"]:
+        field = locate
+        if kind == "select":
+            field.select_option(label=value)
+        elif kind == "date":
+            pick_date(page, field, value)
+        else:
+            type_in(field, value)
+        if roundtrip:
+            kept.append((field, field.input_value()))
+    return kept
+
+
+def panel_create(page, spec, rec, again=False):
+    """Open the list, Create, fill every field (the name is this test's own), Save."""
+    assert OWN_MARK.fullmatch(rec["name"])
+    goto(page, spec["list"])
+    spec["create"].click()
+    settle(page)
+    filled = panel_fill(page, spec, rec["name"])
+    rec["created"] = True
+    spec["save"].click()
+    settle(page)
+    return filled
+
+
+def panel_select(page, spec, name):
+    """Click the record `name` in the list; the panel must then show it. Some apps select their first record by
+    themselves once the list has loaded, overriding an early click: tried again."""
+    for _ in range(2):
+        settle(page)
+        page.get_by_text(name, exact=True).first.click()
+        settle(page)
+        if spec["name"].input_value() == name:
+            page.wait_for_timeout(2000)  # its details may load a second time: an edit typed before is lost
+            if spec["name"].input_value() == name:
+                return
+        page.wait_for_timeout(800)
+    page.get_by_text(name, exact=True).first.click()
+    settle(page)
+    page.wait_for_timeout(2000)
+    expect(spec["name"]).to_have_value(name)
+
+
+def panel_rename(page, spec, rec, desc=None):
+    goto(page, spec["list"])
+    panel_select(page, spec, rec["name"])
+    type_in(spec["name"], rec["edited"])
+    if desc is not None:
+        type_in(desc, "Edited by AutoTest")
+    spec["save"].click()
+    rec["current"] = rec["edited"]
+    settle(page)
+
+
+def panel_delete(page, spec, rec, name=None):
+    """Delete this test's record (selected first, its own name in the panel); never any other."""
+    name = name or rec["current"]
+    assert OWN_MARK.fullmatch(name), f"{name!r} is not an AutoTest record; AutoTest never changes other data"
+    goto(page, spec["list"])
+    panel_select(page, spec, name)
+    DIALOG["accept"] = True
+    try:
+        spec["delete"].click()
+        page.wait_for_timeout(400)
+        box = page.locator(DIALOG_SELECTOR)
+        if box.count():
+            button = box.last.get_by_role("button", name=CONFIRM)
+            if button.count():
+                button.first.click()
+        settle(page)
+    finally:
+        DIALOG["accept"] = False
+    rec["deleted"] = name == rec["current"]
+
+
+def panel_clean_up(page, spec, rec):
+    """Delete whatever this test created that is still listed. Never raises: the test's own outcome stands."""
+    STOP_ON_BLOCKED_WRITE["on"] = False
+    if not rec.get("created") or spec.get("delete") is None:
+        return
+    for name in dict.fromkeys((rec["edited"], rec["name"])):
+        for _ in range(3):  # an accepted duplicate leaves two records with the same name
+            try:
+                goto(page, spec["list"])
+                before = page.get_by_text(name, exact=True).count()
+                if not before:
+                    break
+                panel_delete(page, spec, rec, name)
+                goto(page, spec["list"])
+                after = page.get_by_text(name, exact=True).count()
+                if after == 0 or after >= before:
+                    CLEANUP.append({"name": name, "removed": after == 0})
+                    break
+            except BaseException as exc:  # pytest.skip/fail and timeouts included
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
+                CLEANUP.append({"name": name, "removed": False,
+                                "error": str(exc).splitlines()[0][:200] if str(exc) else ""})
+                break
+
+
+def panel_reject(page, spec, name_value, fill=True):
+    """Save values the page must refuse, with every write aborted; the requests the page tried to send."""
+    NO_WRITES["on"] = True
+    NO_WRITES["attempted"].clear()
+    try:
+        goto(page, spec["list"])
+        spec["create"].click()
+        settle(page)
+        NO_WRITES["attempted"].clear()
+        if fill:
+            panel_fill(page, spec, "autotestx00000000")
+            type_in(spec["name"], name_value)
+        spec["save"].click()
+        settle(page)
+        return list(NO_WRITES["attempted"])
+    finally:
+        NO_WRITES["on"] = False
 '''
 
 ALLOWED_IMPORTS = {"os", "re", "json", "fnmatch", "pathlib", "urllib.parse", "pytest", "playwright.sync_api",
@@ -710,7 +896,7 @@ def _open_screen(screen: Screen, screens_by_id, elements) -> list[str]:
         field = elements[field_id]
         floc = locators.render(field.locator)
         if field.kind == "select":
-            lines.append(f"{floc}.select_option(label={value!r})")
+            lines.append(f"choose(page, {floc}, {value!r})")
         elif field.kind == "checkbox":
             lines.append(f"{floc}.check()")
         else:
@@ -719,7 +905,7 @@ def _open_screen(screen: Screen, screens_by_id, elements) -> list[str]:
         loc = locators.render(elements[element_id].locator)
         action, value = screen.trigger_action, screen.trigger_value
         if action == "select":
-            lines.append(f"{loc}.select_option(label={value!r})")
+            lines.append(f"choose(page, {loc}, {value!r})")
         elif action == "press":
             lines.append(f"{loc}.press({value!r})")
         elif action == "fill":
@@ -795,11 +981,12 @@ def render_tests(cases: list[TestCase], screens: list[Screen]) -> str:
         '"""Generated by AutoTest from approved, validated test cases. Do not edit by hand."""',
         "from playwright.sync_api import expect",
         "",
-        "from autotest_helpers import (expect_accessible_name, expect_changed, expect_field_value, expect_number,",
+        "from autotest_helpers import (choose, expect_accessible_name, expect_changed, expect_field_value, expect_number,",
         "                              expect_no_text, expect_order, expect_path, expect_text, expect_validity, goto, read_text, rx,",
         "                              sample_file, secret, settle)",
         "from autotest_lifecycle import (clean_up, confirm_in_dialog, expect_in_row, expect_not_in_row, new_record,",
-        "                                own_control, rename_record)",
+        "                                own_control, panel_clean_up, panel_create, panel_delete, panel_record,",
+        "                                panel_reject, panel_rename, panel_select, rename_record)",
         "",
     ]
     for case in cases:

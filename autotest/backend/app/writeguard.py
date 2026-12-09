@@ -28,7 +28,9 @@ import json
 import re
 from urllib.parse import parse_qsl, urlsplit
 
-OWN_MARK = re.compile(r"autotest-(?:edited-)?[a-z0-9]{8}")
+# "autotest-1a2b3c4d" / "autotest-edited-1a2b3c4d"; where an application refuses special characters in names
+# (Mage: "Special characters are not allowed") the compact "autotestx1a2b3c4d" / "autoteste1a2b3c4d" is used.
+OWN_MARK = re.compile(r"autotest-(?:edited-)?[a-z0-9]{8}|autotest[xe][0-9a-f]{8}(?![0-9a-z])")
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS", "QUERY")
 PAYMENT_HOSTS = re.compile(r"(?i)(^|\.)(stripe\.com|paypal\.com|braintreegateway\.com|adyen\.com|"
                            r"checkout\.com|razorpay\.com|squareup\.com|klarna\.com|authorize\.net)$")
@@ -41,6 +43,7 @@ MODIFY_SEGMENT = re.compile(r"(?i)^(?:edit|update|modify|delete|destroy|remove|a
                             r"deactivate|move|replace)$")
 DELETE_SEGMENT = re.compile(r"(?i)^(?:delete|destroy|remove)$")
 ID_SEGMENT = re.compile(r"(?i)^(?:\d{1,20}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24})$")
+NAME_KEY = re.compile(r"(?i)name|title|label|code")  # the field that names a record (roleName, title, label)
 TARGET_KEYS = {"id", "_id", "pk", "uuid", "ids"}  # body keys that name the record being changed
 PARENT_KEY = re.compile(r"(?i)^(?:\w+_ids?|\w+Ids?)$")  # project_id: a parent reference unless the request modifies
 GRAPHQL_MODIFY = re.compile(r"(?i)\b(?:delete|remove|destroy|update|edit|archive|purge|drop|truncate|rename)\w*\s*\(")
@@ -109,15 +112,59 @@ class Ledger:
         for value in _json_ids(data, 0):
             self.add_id(value, collection)
 
+    def learn_record(self, request_url, body_text):
+        """A read of one record (GET .../roles/146) whose answer shows AutoTest's marker as that record's own name
+        (the same JSON object holds the marker and the id 146): the record is AutoTest's."""
+        segs = _segments(urlsplit(request_url or "").path)
+        if not segs or not ID_SEGMENT.match(segs[-1]) or not body_text or not OWN_MARK.search(body_text.lower()):
+            return False
+        try:
+            data = json.loads(body_text)
+        except ValueError:
+            return False
+        rid = segs[-1].lower()
+        if _record_with(data, rid, 0):
+            self.scoped.add(("/" + "/".join(segs[:-1]), rid))
+            return True
+        return False
+
     def owns(self, collection, value):
         text = str(value).strip().lower()
         if OWN_MARK.search(text):
             return True
-        return (collection, text) in self.scoped or text in self.unscoped
+        if (collection, text) in self.scoped or text in self.unscoped:
+            return True
+        # .../roles/SelectedRole/146 is ours: so are .../roles/SelectedRole/update/146 and .../delete/146
+        base = _base(collection)
+        return any(v == text and _base(c) == base for c, v in self.scoped)
 
     def owns_anywhere(self, value):
         text = str(value).strip().lower()
         return bool(OWN_MARK.search(text)) or text in self.unscoped or any(v == text for _c, v in self.scoped)
+
+
+def _base(collection):
+    """The collection without trailing verbs: '/api/roles/delete' -> '/api/roles'."""
+    segs = _segments(collection or "/")
+    while segs and MODIFY_SEGMENT.match(segs[-1]):
+        segs.pop()
+    return "/" + "/".join(segs)
+
+
+def _record_with(data, rid, depth):
+    """A JSON object that holds both the marker (as a whole string value) and the id `rid`."""
+    if depth > 4:
+        return False
+    if isinstance(data, dict):
+        values = [v for v in data.values() if not isinstance(v, (dict, list))]
+        named = any(isinstance(v, str) and NAME_KEY.search(str(k)) and OWN_MARK.fullmatch(v.strip().lower())
+                    for k, v in data.items())
+        if named and any(not isinstance(v, bool) and str(v).strip().lower() == rid for v in values):
+            return True
+        return any(_record_with(v, rid, depth + 1) for v in data.values() if isinstance(v, (dict, list)))
+    if isinstance(data, list):
+        return any(_record_with(v, rid, depth + 1) for v in data[:50])
+    return False
 
 
 def _json_ids(data, depth):
@@ -237,3 +284,26 @@ FIELD_WITH_VALUE_JS = """(value) => {
   return {index: i, save: save ? label(save) : null};
 }"""
 DIALOG_SELECTOR = "[role=dialog], [role=alertdialog], dialog[open], [aria-modal=true]"
+
+# Date pickers (ngb, Material, flatpickr...): the visible day cells carry their full date in aria-label
+# ("Thursday, December 10, 2026"). Marks the cell to click with data-autotest-pick and returns its label, or null:
+# "start" picks today (or the first later day shown), "end" the last later day shown.
+DATE_CELL_JS = r"""(which) => {
+  const M = ['january','february','march','april','may','june','july','august','september','october','november','december'];
+  const parse = (t) => {
+    const m = (t || '').toLowerCase().match(/(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{1,2}),?\s+(\d{4})/);
+    return m ? new Date(+m[3], M.indexOf(m[1]), +m[2]) : null;
+  };
+  for (const e of document.querySelectorAll('[data-autotest-pick]')) e.removeAttribute('data-autotest-pick');
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const cells = [...document.querySelectorAll('[aria-label]')]
+    .filter(e => e.getClientRects().length && !e.closest('[aria-disabled="true"], .disabled, [disabled]'))
+    .map(e => [e, parse(e.getAttribute('aria-label'))]).filter(([e, d]) => d);
+  const later = cells.filter(([e, d]) => d > today);
+  const pick = which === 'end' ? later[later.length - 1]
+    : (cells.find(([e, d]) => +d === +today) || later[0]);
+  if (!pick) return null;
+  pick[0].setAttribute('data-autotest-pick', '1');
+  return pick[0].getAttribute('aria-label');
+}"""
+NEXT_MONTH = r"(?i)next\s*month|^next$"

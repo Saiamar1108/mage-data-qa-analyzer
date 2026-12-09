@@ -8,6 +8,7 @@ delete) or recorded in ``no_locator`` so the run can say it was not covered.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from urllib.parse import urlsplit
 
@@ -55,6 +56,34 @@ _EXTRACT_JS = """
   };
   const nodes = collect(root, []);
   const dragParents = new Map();
+  const quoteOk = (t) => t && t.length <= 60 && !/["\\\\]/.test(t);
+  // The table row / list item a control sits in, and the first cell that names it (not a bare serial number):
+  // a control repeated in every row is found as "the select in the row whose cell says 'Auditor'".
+  const rowOf = (el) => {
+    const r = el.parentElement && el.parentElement.closest('tr, [role="row"], li');
+    if (!r) return null;
+    const cells = r.querySelectorAll(r.tagName === 'TR' ? ':scope > td, :scope > th' : '[role="cell"], [role="gridcell"], span, div');
+    for (const c of cells) {
+      if (c.contains(el)) continue;
+      const t = ((c.innerText || '').trim().split('\\n')[0] || '').trim();
+      if (quoteOk(t) && !/^\\d{1,4}\\.?$/.test(t)) return {tag: r.tagName === 'TR' ? 'tr' : (r.getAttribute('role') === 'row' ? '[role="row"]' : 'li'),
+                                                      cell: r.tagName === 'TR' ? 'td' : '*', text: t};
+    }
+    return null;
+  };
+  const NOISE_CLASS = /^(ng-|active|selected|focus|hover|show|collapsed|disabled|open|is-|has-|cursor-|m[trblxy]?-|p[trblxy]?-|float-|d-|col|row|text-|font-|fa-(?:solid|regular|light|lg|sm|xs|fw|\\dx)|fas|far|fab|fal)/;
+  const hintOf = (el) => {
+    const cls = (el.getAttribute('class') || '').split(/\\s+/).filter(c => c && /^[A-Za-z][\\w-]*$/.test(c) && !NOISE_CLASS.test(c) && !/\\d{3,}/.test(c));
+    const icon = cls.filter(c => /^(fa|bi|icon|glyphicon|mdi|ti)-/.test(c));
+    return el.tagName.toLowerCase() + (icon.length ? icon : cls).slice(0, 2).map(c => '.' + c).join('');
+  };
+  const innerOf = (el, text) => {
+    const tag = el.tagName.toLowerCase(), type = (el.getAttribute('type') || '').toLowerCase();
+    if (tag === 'select' || tag === 'textarea') return tag;
+    if (tag === 'input') return type ? `input[type="${type}"]` : 'input';
+    if (text && quoteOk(text)) return `${tag}:text-is("${text}")`;
+    return hintOf(el);
+  };
   for (const el of nodes) {
     if (el.tagName === 'A' && !el.hasAttribute('href') && el.getAttribute('role') !== 'button'
         && getComputedStyle(el).cursor !== 'pointer') continue;  // an anchor with no href that is not clickable
@@ -94,10 +123,64 @@ _EXTRACT_JS = """
       dragGroup: full && el.matches(DRAG_SEL.slice(2)) && !el.matches('a[href], button, input, select, textarea')
         ? (dragParents.has(el.parentElement) ? dragParents.get(el.parentElement)
            : (dragParents.set(el.parentElement, dragParents.size), dragParents.size - 1)) : null,
+      row: rowOf(el), inner: innerOf(el, (el.innerText || '').trim()),
       value: (['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) && type !== 'password')
         ? (el.tagName === 'SELECT' ? (el.selectedOptions[0] ? el.selectedOptions[0].text.trim() : '') : el.value)
         : (el.getAttribute('role') === 'slider' ? (el.getAttribute('aria-valuenow') || '') : null),
     });
+  }
+  // Full coverage: elements that are clicked like buttons (pointer cursor) but are not buttons or links:
+  // icon-only <i>/<span> actions, clickable rows and list items. The outermost pointer element counts (the
+  // cursor is inherited by its children); containers of real controls and labels of form fields are skipped.
+  if (full) {
+    const ICON = {trash: 'Delete', 'trash-alt': 'Delete', 'trash-can': 'Delete', 'times-circle': 'Close', times: 'Close',
+      xmark: 'Close', close: 'Close', edit: 'Edit', pen: 'Edit', pencil: 'Edit', 'pen-to-square': 'Edit', 'pencil-alt': 'Edit',
+      plus: 'Add', 'plus-circle': 'Add', 'plus-square': 'Add', sort: 'Sort', 'sort-up': 'Sort', 'sort-down': 'Sort',
+      'sort-alpha-down': 'Sort', eye: 'View', download: 'Download', upload: 'Upload', copy: 'Copy', clone: 'Copy',
+      search: 'Search', sync: 'Refresh', 'sync-alt': 'Refresh', redo: 'Refresh', 'chevron-down': 'Expand',
+      'chevron-right': 'Expand', 'chevron-up': 'Collapse', 'caret-down': 'Expand', 'caret-right': 'Expand',
+      'info-circle': 'Info', cog: 'Settings', cogs: 'Settings', filter: 'Filter', play: 'Run', stop: 'Stop',
+      'external-link-alt': 'Open', history: 'History', save: 'Save', check: 'Confirm', ban: 'Disable', key: 'Key'};
+    const iconOf = (el) => {
+      for (const n of [el, ...el.querySelectorAll('i, span, svg, mat-icon')].slice(0, 4)) {
+        if (n.tagName === 'MAT-ICON' || /material-icons/.test(n.getAttribute('class') || '')) return (n.innerText || '').trim();
+        for (const c of (n.getAttribute('class') || '').split(/\\s+/)) {
+          const m = c.match(/^(?:fa|bi|icon|glyphicon|mdi|ti)-([a-z][\\w-]*)$/);
+          if (m && !/^(solid|regular|light|lg|sm|xs|fw|\\dx|spin|pulse|border|pull-|rotate-|flip-)/.test(m[1])) return m[1];
+        }
+      }
+      return '';
+    };
+    const CONTROL = 'a[href], button, input, select, textarea, label, [role="button"], [role="link"], [role="tab"]'
+      + ', [role="menuitem"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"]';
+    const area = innerWidth * innerHeight;
+    let pseudo = 0;
+    const lists = new Map();  // parent element -> list number: sibling items of one list
+    for (const el of root.querySelectorAll('div, span, i, li, td, tr, img, svg, p, h1, h2, h3, h4, h5, h6, em, strong, small')) {
+      if (pseudo >= 150) break;
+      if (el.closest(CONTROL) || el.querySelector(CONTROL)) continue;
+      const cs = getComputedStyle(el);
+      if (cs.cursor !== 'pointer' || cs.visibility === 'hidden') continue;
+      if (el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer') continue;
+      const rect = el.getBoundingClientRect();
+      if (!rect.width || !rect.height || rect.width * rect.height > area * 0.4) continue;
+      const own = ((el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.getAttribute('alt') || '')
+                   .trim().split('\\n')[0] || '').trim().slice(0, 80);
+      const icon = own ? '' : iconOf(el);
+      if (!own && !icon) continue;
+      const header = el.closest('th, [role="columnheader"]');
+      const where = header ? ((header.innerText || '').trim().split('\\n')[0] || '').trim().slice(0, 40) : '';
+      const label = own || ((ICON[icon] || icon.replace(/-/g, ' ')) + ' (icon)' + (where ? ` in '${where}'` : ''));
+      pseudo += 1;
+      out.push({tag: el.tagName.toLowerCase(), type: '', roleAttr: '', pseudo: true, icon: !own,
+        text: own, firstLine: own, ariaLabel: '', placeholder: '', id: el.id || '', name: '', testId: el.getAttribute('data-testid') || '',
+        dataTest: '', dataAttr: 'data-test', label, href: null, inPageHref: true, isSubmit: false, disabled: false,
+        readonly: false, formAction: null, formMethod: null, required: false, minLength: null, maxLength: null, pattern: null,
+        minValue: null, maxValue: null, options: [], noHref: false, ariaChecked: null, multiple: false, accept: '',
+        inShadow: false, dragGroup: null, value: null, hint: hintOf(el),
+        header: header && quoteOk(where) ? where : '', row: rowOf(el),
+        list: own ? (lists.has(el.parentElement) ? lists.get(el.parentElement) : (lists.set(el.parentElement, lists.size), lists.size - 1)) : null, inner: own && quoteOk(own) ? `${el.tagName.toLowerCase()}:text-is("${own}")` : hintOf(el)});
+    }
   }
   // GET forms expanded into result URLs: search boxes (one text field) and filter forms (selects only)
   const getForms = [];
@@ -136,6 +219,8 @@ _EXTRACT_JS = """
 # ---- element extraction ------------------------------------------------------------
 def _kind(c: dict) -> str | None:
     tag, typ, role = c["tag"], c["type"], c["roleAttr"]
+    if c.get("pseudo"):
+        return "button"  # clicked like a button, though the page does not say it is one
     if c.get("dragGroup") is not None:
         return "draggable"
     if role == "slider":
@@ -210,7 +295,27 @@ def _candidates(c: dict, kind: str) -> list[LocatorSpec]:
                 out.append(LocatorSpec(strategy="css", value=f'{c["tag"]}:has-text("{text}")'))
     if no_role and c["text"] and _SAFE_ATTR.match(c["text"]):
         out.append(LocatorSpec(strategy="css", value=f'a:not([href]):text-is("{c["text"]}")'))
+    if c.get("pseudo"):
+        out = [o for o in out if o.strategy != "role"]  # it has no role: never found by one
+        text, hint = c["text"], c.get("hint") or c["tag"]
+        if text and _SAFE_ATTR.match(text) and '"' not in text:
+            out += [LocatorSpec(strategy="css", value=f'{hint}:text-is("{text}")'),
+                    LocatorSpec(strategy="css", value=f'{c["tag"]}:text-is("{text}")')]
+        if c.get("icon"):
+            out.append(LocatorSpec(strategy="css", value=hint))
+            if c.get("header"):
+                out.append(LocatorSpec(strategy="css", value=f'th:has-text("{c["header"]}") {hint}'))
+    row = c.get("row")
+    if row and c.get("inner"):
+        out.append(LocatorSpec(strategy="css", value=f'{row["tag"]}:has(> {row["cell"]}:text-is("{row["text"]}")) {c["inner"]}'
+                               if row["cell"] == "td" else f'{row["tag"]}:has(:text-is("{row["text"]}")) {c["inner"]}'))
     return out
+
+
+# Clickable items of one list (lookup types, statements): the first ones stand for the rest
+LIST_SAMPLE = max(1, int(os.environ.get("AUTOTEST_LIST_SAMPLE", "5") or 5))
+ROW_SCOPED = re.compile(r'^(?:tr|li|\[role="row"\]):has\(')
+MAX_ROWS_PER_CONTROL = 3  # a control repeated in every row of a list: the first rows stand for the rest
 
 
 class _Extracted:
@@ -221,6 +326,7 @@ class _Extracted:
         self.unlocated: list[dict] = []  # repeated row controls with no unique locator (listing only)
         self.capped = False  # more controls on the page than the per-page element limit
         self.no_locator: list[str] = []  # controls skipped for want of a unique, stable locator
+        self.sampled: list[str] = []  # the same control in further rows / items of one list, not tried
         self.foreign_frames: list[str] = []  # iframes from another origin (payment widgets, embeds): not explored
 
     def fingerprint(self, key: str) -> str:
@@ -301,6 +407,9 @@ def _extract(page, screen_id: str, modal_only: bool = False, max_elements: int =
     elements: list[Element] = []
     raw: dict[str, dict] = {}
     unlocated: dict[tuple, dict] = {}
+    row_groups: dict[tuple, int] = {}
+    sampled: list[str] = []  # repeated controls left out because the first ones stand for them
+    list_groups: dict[tuple, int] = {}
     capped = False
     for items, frame_sel in sources:
         for c in items:
@@ -328,6 +437,16 @@ def _extract(page, screen_id: str, modal_only: bool = False, max_elements: int =
                         break
                 except PlaywrightError:
                     continue
+            if spec is not None and c.get("pseudo") and c.get("list") is not None:
+                key = ("list", c.get("hint") or c["tag"], c["list"])
+                list_groups[key] = list_groups.get(key, 0) + 1
+                if list_groups[key] > LIST_SAMPLE:
+                    continue  # counted below: more items of the same list
+            if spec is not None and ROW_SCOPED.match(spec.value or "") and spec.strategy == "css":
+                key = (kind, c["inner"], label if c.get("pseudo") else "")
+                row_groups[key] = row_groups.get(key, 0) + 1
+                if row_groups[key] > MAX_ROWS_PER_CONTROL:
+                    continue  # counted below: the same control in further rows
             if spec is None:  # no stable, unique locator: never tested automatically, rather than guessed
                 destructive = clickable and (is_destructive_text(label, href) or bool(href and is_hard_blocked_url(href)))
                 if clickable and label and (writes or destructive) and not c["disabled"]:
@@ -351,6 +470,7 @@ def _extract(page, screen_id: str, modal_only: bool = False, max_elements: int =
                 writes=bool(writes), form_action=c["formAction"], form_method=c["formMethod"],
                 multiple=bool(c.get("multiple")), accept=c.get("accept") or None,
                 placeholder=c.get("placeholder") or None, drag_group=c.get("dragGroup"),
+                pseudo=bool(c.get("pseudo")), icon_only=bool(c.get("icon")),
             )
             elements.append(el)
             raw[el.id] = c
@@ -359,7 +479,16 @@ def _extract(page, screen_id: str, modal_only: bool = False, max_elements: int =
     out = _Extracted(elements, raw, data)
     out.unlocated = list(unlocated.values())[:20]
     out.capped = capped
+    for (kind, inner, label), n in row_groups.items():
+        if n > MAX_ROWS_PER_CONTROL:
+            sampled.append(f"{kind} '{label or inner}' repeated in {n - MAX_ROWS_PER_CONTROL} more rows "
+                              f"(the same control as in the first {MAX_ROWS_PER_CONTROL} rows, which were tried)")
+    for (_l, hint, _n), n in list_groups.items():
+        if n > LIST_SAMPLE:
+            sampled.append(f"{n - LIST_SAMPLE} more items of the same clickable list ({hint}); the first "
+                              f"{LIST_SAMPLE} were tried")
     out.no_locator = no_locator
+    out.sampled = sampled
     out.foreign_frames = list(dict.fromkeys(foreign))
     return out
 

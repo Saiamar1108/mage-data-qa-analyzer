@@ -64,7 +64,7 @@ DEFAULT_TIME_BUDGET_S = 240
 MAX_RELOGINS = 3  # sign-ins again per exploration when the session expires
 # Full coverage: actions from a page to the deepest state whose newly shown controls are tried in turn
 # (menu -> submenu -> item; wizard step 1 -> Next -> step 2 -> Next -> step 3).
-MAX_CHAIN = 3
+MAX_CHAIN = max(1, min(8, int(os.environ.get("AUTOTEST_MAX_CHAIN", "3") or 3)))
 # "full" coverage: explore every page first, then probe every safe control (buttons, checkboxes, options,
 # slider keys, field input) and record what visibly changed. Standard runs keep the limits above.
 FULL_LIMITS = {"max_elements": 400, "max_triggers": 60, "max_depth": 5, "small_template_group": 6,
@@ -160,7 +160,7 @@ def explore(
     stop_reason: str | None = None  # time_limit | bot_challenge (screen_limit is worked out at the end)
     missed: dict[str, Any] = {"unsafe_links": {}, "template_skipped": {}, "login_redirects": [], "off_origin": [],
                               "depth_limited": {}, "element_capped": [], "trigger_capped": [], "unprobed": {},
-                              "failed_probes": {},
+                              "failed_probes": {}, "sampled": [],
                               "no_locator": [], "foreign_frames": {}, "no_sample": {}, "deeper_states": {}}
     probe_queue: deque[tuple[Screen, _Extracted, int]] = deque()  # full coverage: pages first, probes after
     pending_probes: deque[tuple] = deque()  # probes of a page taken from probe_queue and not tried yet
@@ -879,6 +879,9 @@ def explore(
                             missed["element_capped"].append({"path": screen.path, "limit": max_elements})
                         for host in extracted.foreign_frames:
                             missed["foreign_frames"].setdefault(host, screen.path)
+                        if extracted.sampled:
+                            missed["sampled"].append({"path": screen.path, "controls": len(extracted.sampled),
+                                                      "examples": extracted.sampled[:5]})
                         if extracted.no_locator:
                             missed["no_locator"].append({"path": screen.path, "controls": len(extracted.no_locator),
                                                          "examples": extracted.no_locator[:5]})
@@ -976,6 +979,13 @@ def explore(
                                        deadline=deadline + 120, telemetry=TELEMETRY_PATTERN,
                                        validation_deadline=deadline + 300)
             report(f"Test environment: {found} add/edit/delete flow(s) observed")
+            from . import panelflow  # single-page apps: list + details panel with Create / Save / Delete <thing>
+
+            panels = panelflow.discover(browser, screens, origin,
+                                        context_options=context_options or DEFAULT_CONTEXT,
+                                        storage_state=storage_state, load=load, report=report, warn=warn,
+                                        deadline=deadline + 420, telemetry=TELEMETRY_PATTERN)
+            report(f"Test environment: {panels} create panel(s) tried")
         browser.close()
 
     if not stop_reason and (queue or probe_queue or pending_probes) and len(screens) >= page_budget:
@@ -1051,6 +1061,7 @@ def _coverage_gaps(stop_reason, queue, deferred, missed, queued_keys, *,
         "trigger_capped": capped(missed["trigger_capped"]),
         "element_capped": capped(missed["element_capped"]),
         "no_locator": capped(missed["no_locator"]),
+        "sampled": capped(missed["sampled"]),
         "foreign_frames": capped([{"host": h, "path": p} for h, p in missed["foreign_frames"].items()]),
         "no_sample": capped([{"field": f, "accept": a} for f, a in missed["no_sample"].items()]),
         "template_skipped": capped(templates),

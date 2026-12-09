@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { errorMessage } from './api'
 import type { Element, Screen } from './api'
-import { describeStep, duration, hostOf, outcomeOrder, parsePaths, parseRoute, pct, relativeTime, routeHref, countsFromResults, isLegacy, latestByTarget, notRunCount, runHealth, gapRows, infraHealth } from './logic'
+import { describeStep, duration, hostOf, outcomeOrder, parsePaths, parseRoute, pct, relativeTime, routeHref, countsFromResults, isLegacy, latestByTarget, notRunCount, runHealth, gapRows, infraHealth, formatBytes, untilTime } from './logic'
 
 const el = (id: string, label: string, extra: Partial<Element> = {}): Element => ({
   id, kind: 'button', label, locator: { strategy: 'role', value: label }, required: false, options: [],
@@ -178,5 +178,22 @@ describe('infraHealth', () => {
     expect(infraHealth({ ...base, checks: [check('ok'), check('warning')] })).toBe('warning')
     expect(infraHealth({ ...base, checks: [check('warning'), check('failed')] })).toBe('danger')
     expect(infraHealth({ ...base, checks: [check('ok')], apis: { endpoints: [], total_calls: 3, with_errors: 1, slow: 0 } })).toBe('warning')
+  })
+})
+
+describe('operations pages', () => {
+  it('routes to schedules and monitoring', () => {
+    expect(parseRoute('#/schedules')).toEqual({ page: 'schedules' })
+    expect(parseRoute('#/monitor')).toEqual({ page: 'monitor' })
+    expect(routeHref({ page: 'monitor' })).toBe('#/monitor')
+  })
+  it('formats sizes and times until', () => {
+    expect(formatBytes(512)).toBe('512 B')
+    expect(formatBytes(1536)).toBe('1.5 KB')
+    expect(formatBytes(null)).toBe('—')
+    const now = Date.parse('2026-12-10T10:00:00Z')
+    expect(untilTime('2026-12-10T13:00:00Z', now)).toBe('in 3h')
+    expect(untilTime('2026-12-10T10:20:00Z', now)).toBe('in 20m')
+    expect(untilTime('2026-12-09T10:00:00Z', now)).toBe('due now')
   })
 })

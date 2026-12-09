@@ -307,13 +307,27 @@ def _number_boundaries(screen: Screen, el: Element, func: str) -> list[TestCaseD
 
 def _accessible_names(screen: Screen, func: str) -> list[TestCaseDraft]:
     """Fields found by CSS / placeholder / test id (not by an accessible name) are checked for one.
-    A field located by its label or role name trivially has a name, so it is not checked."""
+    A field located by its label or role name trivially has a name, so it is not checked. Icon-only controls
+    (an <i> or <span> clicked like a button) are checked too: their name in the report came from the icon's class,
+    which a screen reader cannot read."""
+    icons = [e for e in screen.elements if e.icon_only and not e.global_nav]
+    out = []
+    if icons:
+        names = ", ".join(f"'{e.label}'" for e in icons[:5])
+        out.append(_case(f"Icon-only controls on {screen.name or screen.path} expose accessible names ({names})",
+                         "accessibility",
+                         [_goto(screen), *(TestStep(action="expect_accessible_name", element_id=e.id) for e in icons[:8])],
+                         f"Each listed icon control has a non-empty accessible name ({names}).",
+                         functionality="Accessibility", severity="minor",
+                         objective="Verify that icon-only controls can be identified by assistive technology (WCAG 1.1.1, 4.1.2).",
+                         evidence="These controls show only an icon and are clicked like buttons; their names here "
+                                  "come from the icon's CSS class, not from the page."))
     fields = [e for e in screen.elements if e.kind in ("input", "textarea", "select") and not e.global_nav
               and not e.disabled and e.locator.strategy not in ("role", "label")]
     if not fields:
-        return []
+        return out
     names = ", ".join(f"'{e.label or e.locator.value}'" for e in fields[:5])
-    return [_case(f"Form fields on {screen.name or screen.path} expose accessible names ({names})", "accessibility",
+    return out + [_case(f"Form fields on {screen.name or screen.path} expose accessible names ({names})", "accessibility",
                   [_goto(screen), *(TestStep(action="expect_accessible_name", element_id=e.id) for e in fields[:8])],
                   f"Each listed field has a non-empty accessible name, so screen readers can announce it ({names}).",
                   functionality="Accessibility", severity="minor",

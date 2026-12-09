@@ -104,6 +104,7 @@ export interface CoverageGaps {
   trigger_capped?: GapList<{ path: string; controls: number; tried: number }>
   element_capped?: GapList<{ path: string; limit: number }>
   no_locator?: GapList<{ path: string; controls: number; examples: string[] }>
+  sampled?: GapList<{ path: string; controls: number; examples: string[] }>
   foreign_frames?: GapList<{ host: string; path: string }>
   no_sample?: GapList<{ field: string; accept: string }>
   template_skipped?: GapList<{ template: string; skipped: number; examples: string[] }>
@@ -181,6 +182,45 @@ export interface RunDetail extends Run { screens: Screen[]; test_cases: TestCase
 /** Deployment settings (signed-in users only). */
 export interface Health { gemini_configured: boolean; gemini_model: string; max_screens: number; max_screens_full?: number }
 
+export interface Cadence { every: 'day' | 'weekday' | 'week' | 'hours'; time?: string; weekday?: number; hours?: number }
+export interface ScheduleOutcome {
+  status: 'passed' | 'failed' | 'error' | 'review'; at?: string; run_id?: number; message?: string
+  total?: number; passed?: number; failed?: number; blocked?: number; new_failures?: string[]; fixed?: string[]
+  compared_with?: number | null; auto_approved?: number | null
+}
+export interface Schedule {
+  id: number; name: string; kind: 'rerun' | 'full'; enabled: boolean; cadence: Cadence; when: string
+  config: { run_id?: number; url?: string; ai_mode?: string; coverage?: string; write_mode?: string
+    auto_approve?: boolean; credential_id?: string | null; test_env_confirmed?: boolean }
+  next_run_at: string | null; last_run_at: string | null; last_run_id: number | null
+  last_outcome: ScheduleOutcome | null; pending: { run_id: number; step: string; since: string } | null
+}
+export interface ScheduleInput {
+  name: string; kind: 'rerun' | 'full'; enabled: boolean; cadence: Cadence; run_id?: number | null; url?: string
+  ai_mode?: 'rule' | 'gemini'; coverage?: 'standard' | 'full'; write_mode?: 'read_only' | 'test_env'
+  test_env_confirmed?: boolean; authorized?: boolean; auto_approve?: boolean; credential_id?: string | null
+}
+export interface Backup {
+  name: string; created_at: string; reason: string; ok: boolean; integrity: string; runs: number
+  db_bytes: number; includes_key: boolean; includes_runs: boolean; seconds: number
+}
+export interface Alert { level: 'critical' | 'warning' | 'info'; key: string; message: string }
+export interface MonitorStatus {
+  ok: boolean; checked_at: string; alerts: Alert[]
+  database: { ok: boolean; schema_version: number; bytes: number }
+  disk: { free_gb: number; data_bytes: number }
+  backups: { enabled: boolean; count: number; latest_good: Backup | null; latest_good_age_h: number | null
+    last_attempt: { ok: boolean; name?: string; error?: string; at: string } | null; keep: number; time: string; items: Backup[] }
+  scheduler: { enabled: boolean; heartbeat: string | null; heartbeat_age_min: number | null }
+  queue: { queued: number; running: number; max_running: number; max_queued: number; oldest_queued_age_s: number | null }
+  schedules: { id: number; name: string; kind: string; enabled: boolean; when: string; next_run_at: string | null
+    running: boolean; last: ScheduleOutcome | Record<string, never>; overdue: boolean }[]
+  targets: { origin: string; schedules: string[]; ok: boolean; ms?: number; error?: string }[]
+  recent_runs: { id: number; stage: Stage; url: string; created_at: string; total: number | null; passed: number | null
+    failed: number | null; blocked: number | null; flaky: number | null; scheduled: boolean }[]
+  gemini_configured: boolean
+}
+
 export function errorMessage(status: number, text: string): string {
   let body: unknown = null
   try { body = text ? JSON.parse(text) : null } catch { return `HTTP ${status}: ${text.slice(0, 200) || 'no response body'}` }
@@ -249,6 +289,16 @@ export const api = {
   connections: (runId: number) => req<ConnectionForm[]>(`/api/runs/${runId}/connections`),
   linkConnection: (runId: number, key: string, credential_id: string | null) =>
     req<{ added_cases: string[] }>(`/api/runs/${runId}/connections/${key}`, { method: 'POST', body: JSON.stringify({ credential_id }) }),
+  schedules: () => req<Schedule[]>('/api/schedules'),
+  createSchedule: (body: ScheduleInput) => req<Schedule>('/api/schedules', { method: 'POST', body: JSON.stringify(body) }),
+  updateSchedule: (id: number, body: ScheduleInput) =>
+    req<Schedule>(`/api/schedules/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteSchedule: (id: number) => req<{ ok: boolean }>(`/api/schedules/${id}`, { method: 'DELETE' }),
+  runSchedule: (id: number) => req<Schedule>(`/api/schedules/${id}/run`, { method: 'POST' }),
+  rerun: (runId: number) => req<Run>(`/api/runs/${runId}/rerun`, { method: 'POST' }),
+  monitor: () => req<MonitorStatus>('/api/monitor'),
+  backups: () => req<Backup[]>('/api/backups'),
+  createBackup: () => req<Backup>('/api/backups', { method: 'POST' }),
   script: (runId: number) => plain(`/api/runs/${runId}/script`),
   log: (runId: number) => plain(`/api/runs/${runId}/log`),
 }

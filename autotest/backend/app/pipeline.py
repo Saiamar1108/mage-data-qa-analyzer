@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import shutil
 import logging
 import os
 import threading
@@ -157,6 +158,39 @@ class Pipeline:
                 raise
         else:
             self._discover(run_id, Checkpoint())
+        return run_id
+
+    def rerun(self, base_run_id: int, session_id: str | None = None, note: str = "") -> int:
+        """A new run with the approved test cases of `base_run_id` (as a person reviewed them), ready to execute
+        against the application as it is now. Nothing is explored, generated or approved here."""
+        base = self.store.get_run(base_run_id)
+        if not base:
+            raise ValueError(f"Run {base_run_id} does not exist.")
+        approved = [c for c in self.store.get_test_cases(base_run_id)
+                    if c.status == ReviewStatus.APPROVED and c.automation != "manual"]
+        if not approved:
+            raise ValueError(f"Run {base_run_id} has no approved automated test cases to run again.")
+        target = validate_target(base["url"], authorized=True)
+        if session_id:
+            self.sessions.usable(session_id, target.origin)
+        session_id = session_id or base.get("session_id")
+        options = {**(base.get("options") or {}), "rerun_of": base_run_id, "rerun_note": note[:120]}
+        run_id = self.store.create_run(base["url"], base["ai_mode"], base["max_screens"], session_id, options)
+        self.store.save_screens(run_id, self.store.get_screens(base_run_id))
+        self.store.save_test_cases(run_id, approved)
+        previous = base.get("summary") or {}
+        self.store.set_summary(run_id, {k: previous.get(k) for k in (
+            "generation_stats", "generation_warnings", "exploration_warnings", "coverage_gaps", "infrastructure")
+            if previous.get(k) is not None})
+        if base.get("connections"):
+            self.store.set_connections(run_id, base["connections"])
+        src, dst = self.run_dir(base_run_id), self.run_dir(run_id)
+        dst.mkdir(parents=True, exist_ok=True)
+        for shot in src.glob("*.png"):  # the screens' screenshots, shown in the report
+            shutil.copyfile(shot, dst / shot.name)
+        self.store.set_stage(run_id, RunStage.AWAITING_REVIEW,
+                             f"{len(approved)} approved test cases copied from run {base_run_id}"
+                             + (f" ({note})" if note else ""))
         return run_id
 
     # ---- signing in again when a session expires during a run -----------------------------------

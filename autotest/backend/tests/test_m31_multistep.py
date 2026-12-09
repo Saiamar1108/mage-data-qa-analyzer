@@ -147,7 +147,7 @@ def test_generated_suite_repeats_the_chains_and_passes(explored):
     picked = [c for c in cases if not c.requires_writes and c.automation != "manual"]
     suite = codegen.build_suite(picked, screens, target.origin, out / "suite")
     source = (suite / "test_generated.py").read_text()
-    assert ".select_option(label='India')" in source and ".check()" in source
+    assert ", 'India')" in source and "choose(page, " in source and ".check()" in source
     assert "password" not in source.lower().replace("choose a password", "")
     results, _ = executor.execute(suite, picked, timeout_s=600, write_mode="read_only", origin=target.origin)
     bad = [(r.test_case_id, r.outcome, r.message) for r in results if r.outcome != "passed"]

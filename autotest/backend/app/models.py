@@ -49,6 +49,9 @@ class Element(BaseModel):
     accept: str | None = None  # file inputs: the accept attribute (".csv,text/plain", "image/*")
     placeholder: str | None = None  # e.g. "dd/mm/yyyy": the format a custom date field wants
     drag_group: int | None = None  # draggable items sharing one parent list (drag-to-reorder)
+    # Clicked like a button but not exposed as one (a <div>/<i> with a pointer cursor): no role for assistive tech
+    pseudo: bool = False
+    icon_only: bool = False  # a pseudo control that shows only an icon (its label comes from the icon's class)
 
 
 class Screen(BaseModel):

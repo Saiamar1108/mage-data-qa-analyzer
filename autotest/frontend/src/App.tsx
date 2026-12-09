@@ -5,7 +5,9 @@ import { hostOf, parseRoute, routeHref, runHealth } from './logic'
 import type { Route } from './logic'
 import { NewRun } from './pages/NewRun'
 import { Overview } from './pages/Overview'
+import { MonitorPage } from './pages/Monitor'
 import { RunPage } from './pages/Run'
+import { SchedulesPage } from './pages/Schedules'
 import { SessionsView } from './Sessions'
 import { Callout, Icon, IconButton, Logo, ToastProvider } from './ui'
 import type { IconName } from './ui'
@@ -73,6 +75,8 @@ export default function App() {
     { route: { page: 'overview' }, label: 'Overview', icon: 'grid' },
     { route: { page: 'new' }, label: 'New run', icon: 'plus', kbd: 'N' },
     { route: { page: 'sessions' }, label: 'Logins & credentials', icon: 'lock' },
+    { route: { page: 'schedules' }, label: 'Schedules', icon: 'clock' },
+    { route: { page: 'monitor' }, label: 'Monitoring', icon: 'shield' },
   ]
 
   return (
@@ -132,6 +136,8 @@ export default function App() {
           {route.page === 'overview' && <Overview runs={runs} health={health} />}
           {route.page === 'new' && <NewRun health={health} onCreated={(id) => { refreshRuns(); go({ page: 'run', id }) }} />}
           {route.page === 'sessions' && <SessionsView />}
+          {route.page === 'schedules' && <SchedulesPage runs={runs} />}
+          {route.page === 'monitor' && <MonitorPage />}
           {route.page === 'run' && <RunPage key={route.id} runId={route.id} tab={route.tab} onChange={refreshRuns}
             onTab={(tab) => go({ page: 'run', id: route.id, tab })} />}
         </main>

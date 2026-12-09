@@ -361,7 +361,7 @@ To watch AutoTest sign in by itself (no verification code), use DemoShop's staff
 2. Start a run on `http://127.0.0.1:8100/staff.html` with that session and **Full coverage**. The staff area has a
    three-level Reports menu and a three-step stock request form, so it also shows the multi-step exploring.
 
-Tests (backend 406, including real Playwright crawls, sessions and execution against DemoShop; frontend 22):
+Tests (backend 428, including real Playwright crawls, sessions and execution against DemoShop; frontend 24):
 
 ```bash
 cd autotest/backend && .venv/bin/python -m pytest -q
@@ -376,6 +376,37 @@ Benchmark:
 ```bash
 cd autotest/backend && .venv/bin/python benchmark.py --mode gemini --repeats 3
 ```
+
+### Schedules, backups and monitoring
+
+**Schedules** (dashboard → Schedules). Times are the server's local time: every day, Monday to Friday, once a week, or every N hours.
+- **Re-run approved tests**: the test cases a person approved in a run are copied into a new run and executed against the application as it is now. Nothing is generated or approved by the schedule. The result names tests that passed in the previous run and fail now ("newly failing") and tests that were fixed.
+- **Explore and generate**: like a new run. It stops for review, unless **approve by schedule** is ticked; then the automated cases are approved and run, and the run is marked "approved by schedule".
+- **Sign in first with**: a saved login. The schedule signs in fresh before each run, so a session that expired overnight does not make every test "signed out". A failed sign-in is the schedule's outcome; no run is started.
+- A slot missed while the server was down runs once when it is back, not once per missed slot. `AUTOTEST_SCHEDULER=0` turns the scheduler off.
+
+**Backups**:
+- Daily at `AUTOTEST_BACKUP_TIME` (default `02:30`), and on demand from the Monitoring page.
+- Each backup is a consistent SQLite copy taken while the server runs (online backup API). It is then checked with `PRAGMA integrity_check`; a copy that fails is kept, marked bad, and raises an alert.
+- What it holds: runs, cases, results, schedules and saved credentials, still encrypted as stored, plus the key that decrypts them. Keep backups as private as the data folder. `AUTOTEST_BACKUP_INCLUDE_KEY=0` leaves the key out; store it separately, or a restored database cannot decrypt its saved logins.
+- `AUTOTEST_BACKUP_RUNS=1` also archives screenshots and reports. This is off by default because it is large.
+- The newest `AUTOTEST_BACKUP_KEEP` (default 14) are kept, in `data/backups` or `AUTOTEST_BACKUP_DIR`.
+
+Restore with the server stopped. Restore first saves the current database and key to `backups/pre-restore-…`.
+
+```bash
+cd autotest/backend && .venv/bin/python -m app.backup list
+```
+
+```bash
+cd autotest/backend && .venv/bin/python -m app.backup restore data/backups/2026-12-10T02-30-00
+```
+
+**Monitoring** (dashboard → Monitoring, `GET /api/monitor`):
+- What it checks: the database and schema version, free disk space, the age of the last good backup, the scheduler's heartbeat, jobs stuck in the queue, and each schedule's last result (errors, newly failing tests, overdue slots).
+- Whether each scheduled site answers on its port. This is a TCP connect only; no request is sent.
+- Alerts are critical, warning or info.
+- With `AUTOTEST_ALERT_WEBHOOK` set to an https URL (for example a Teams or Slack incoming webhook), each new alert is posted there once as `{"text": …}`. Alert texts carry no passwords, cookies or tokens.
 
 ## DemoShop fixture (`backend/demo_site/`)
 
@@ -419,7 +450,7 @@ These are upper-bound numbers from a small deterministic fixture.
 ## Limitations
 
 - **Expected behaviour is inferred, not known.** Tests check navigation, field validity, visibility and text that was actually seen. They cannot know business rules, and the validator deliberately rejects cases that assume them.
-- **Discovery depth:** standard coverage explores UI states one action deep from a page. Full coverage goes up to 3 actions, only through controls a state newly shows, and fills a form step only to press its Next. Workflows that need a server write (create → approve → close) are not explored. Form submission is never used for discovery, except a Next that submits a GET form. Tested on a synthetic menu and wizard, not yet on a real application.
+- **Discovery depth:** standard coverage explores UI states one action deep from a page. Full coverage goes up to 3 actions (`AUTOTEST_MAX_CHAIN`), only through controls a state newly shows, and fills a form step only to press its Next. Workflows that need a server write (create → approve → close) are not explored. Form submission is never used for discovery, except a Next that submits a GET form. Tested on a synthetic menu and wizard, not yet on a real application.
 - **Client-side state:** exploration clicks run JavaScript in the page, and the network is read-only. A site that changes local state on a plain button click (not a submit, not destructive-sounding) could still change client-side data for the test account. Use a dedicated test account.
 - **Sessions:** a manual login session cannot be refreshed (AutoTest has no credential for it), so an expired one is reported as such. A session made from a saved credential is signed in again when it expires, but a site that asks for a one-time code at that point stops the re-sign-in. OTP, MFA and CAPTCHA are completed by a human; they are never bypassed. The login window opens on the backend machine, so remote or headless hosting needs a desktop or VNC.
 - **Session key:** if `AUTOTEST_SESSION_KEY` is not set, the key file sits next to the encrypted sessions. That protects against accidental disclosure, not against someone with access to the machine.
@@ -462,5 +493,14 @@ These are upper-bound numbers from a small deterministic fixture.
   under Not explored with the reason. A login page that is still loading is reported as slow, not as a wrong URL.
 - **Case review** also rejects typing into read-only fields, "checking" a dropdown by finding the option just
   chosen, and expected text that only exists by joining two separate elements.
+- **Single-page admin panels** (test-environment mode, full coverage):
+  - What counts as one: a "Create/Add/New X" button whose panel has a name field and a Save button, and no password, upload or connection fields.
+  - The panel is filled completely: selects get "Yes" or their first real option, and date pickers are clicked, never typed into. AutoTest's own record (`autotestx…`) is created, found again in the list, selected, and its saved values compared with what was entered.
+  - It is renamed, given a new description, then deleted, but only when the page has a matching "Delete X" control. A second record with the same name must be refused.
+  - Saves that should be refused (empty, special characters, too long) are tried with every write blocked.
+  - A record whose id was not learned from a response naming it `autotestx…` is never changed. The Mage roles page was tested this way.
+  - Limits: one panel per Create button and only text, select and date fields. A panel with no Delete gets only the refused-save checks. Success messages that vanish before the page settles are not checked.
+- **Clickable non-buttons** (full coverage): elements with a pointer cursor that are not buttons or links, such as icon-only `<i>` actions and clickable list items, are tried like buttons (up to 150 per page). Icons are named from their class (`fa-trash` → "Delete (icon)", which counts as destructive and is never clicked). Repeated row controls are tried on the first 3 rows and list items on the first `AUTOTEST_LIST_SAMPLE` (default 5). The rest are listed under Not explored as "represented by the first rows". `AUTOTEST_MAX_CHAIN` (1–8, default 3) sets how many actions deep full coverage goes.
+- **Schedules** run inside the API process: they do not run while the server is down (one catch-up run when it is back). An "explore" schedule with approve-by-schedule runs cases no person reviewed; its runs say so. Monitoring only sees what AutoTest itself sees: it is not a replacement for the company's own uptime monitoring.
 - **Infrastructure:** databases and internal services are never contacted; their state is only what the application's health endpoint says. Only the target's own port is checked.
 - **SSRF protection covers the browser, not everything.** Every browser connection goes through AutoTest's egress proxy, which refuses internal addresses after DNS resolution. The generated suite only gets the proxy when AutoTest runs it: a downloaded suite run on its own has no egress guard (`environment.json` records `egress_guard`).

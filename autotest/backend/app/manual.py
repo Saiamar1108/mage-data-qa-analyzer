@@ -250,6 +250,53 @@ def defects(screens: list[Screen], start_index: int = 1) -> list[TestCase]:
             out.append(TestCase(**draft.model_dump(), id=f"TC-{start_index + len(out):03d}", screen_id=screen.id,
                                 source="heuristic", automation="manual", manual_reason=reason, requires_writes=True,
                                 verification_level="manual", verifies=[], trace=trace_ids(draft)))
+    out += _panel_defects(screens, start_index + len(out))
+    return out
+
+
+def _panel_defects(screens: list[Screen], start_index: int) -> list[TestCase]:
+    """Single-page create panels (app/panelflow.py): a duplicate name that was saved, or a saved value shown
+    differently afterwards. Observations for a tester, never a pass or a failure."""
+    from .panelflow import panels
+    from .quality import trace_ids
+
+    out: list[TestCase] = []
+    reason = REASONS["possible_defect"]
+    for screen in screens:
+        elements = {e.id: e for e in screen.elements}
+        for rec in panels(screen):
+            create = elements.get(rec.get("create_id") or "")
+            if not create:
+                continue
+            where, thing = _screen_name(screen), rec.get("thing") or "record"
+            found = []
+            if (rec.get("duplicate") or {}).get("accepted"):
+                found.append((f"{where}: possible defect: a second {thing} with the same name was saved",
+                              f"'{create.label}' saved a second {thing} named like the first (autotestx…)",
+                              f"whether {thing} names must be unique"))
+            by_id = {}
+            for screen2 in screens:
+                by_id.update({e.id: e for e in screen2.elements})
+            for m in rec.get("roundtrip_mismatch") or []:
+                label = (by_id.get(m["field_id"]).label if by_id.get(m["field_id"]) else m["field_id"])[:40]
+                found.append((f"{where}: possible defect: {thing} field '{label}' shows '{m['shown'][:30]}' after "
+                              f"saving '{m['saved'][:30]}'",
+                              f"'{create.label}' saved '{m['saved']}' in '{label}'; selecting the {thing} again "
+                              f"showed '{m['shown']}'",
+                              f"whether '{label}' should show exactly what was saved"))
+            for title, saw, check in found:
+                draft = TestCaseDraft(
+                    title=title[:200], category="validation", functionality=where, severity="major",
+                    steps=[TestStep(action="goto", screen_id=screen.id), TestStep(action="click", element_id=create.id)],
+                    evidence=f"Observed in test-environment mode on {screen.path}: {saw}. AutoTest deleted its "
+                             "records again. Not counted as a pass or a failure.",
+                    expected_result=f"Not decided by AutoTest. A tester checks {check}.",
+                    preconditions=[reason, "Use a test environment; delete the records afterwards."],
+                    objective=f"A tester decides {check} on {where}.")
+                out.append(TestCase(**draft.model_dump(), id=f"TC-{start_index + len(out):03d}", screen_id=screen.id,
+                                    source="heuristic", automation="manual", manual_reason=reason,
+                                    requires_writes=True, verification_level="manual", verifies=[],
+                                    trace=trace_ids(draft)))
     return out
 
 

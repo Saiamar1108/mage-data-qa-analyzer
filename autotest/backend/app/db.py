@@ -75,6 +75,13 @@ class Store:
             db.execute("UPDATE runs SET summary=?, updated_at=?, version = version + 1 WHERE id=?",
                        (json.dumps(summary), _now(), run_id))
 
+    def merge_options(self, run_id: int, extra: dict[str, Any]) -> None:
+        with self._lock, self._conn() as db:
+            row = db.execute("SELECT options FROM runs WHERE id=?", (run_id,)).fetchone()
+            options = json.loads(row["options"]) if row and row["options"] else {}
+            options.update(extra)
+            db.execute("UPDATE runs SET options=?, version = version + 1 WHERE id=?", (json.dumps(options), run_id))
+
     def set_connections(self, run_id: int, forms: list[dict[str, Any]]) -> None:
         with self._lock, self._conn() as db:
             db.execute("UPDATE runs SET connections=?, version = version + 1 WHERE id=?", (json.dumps(forms), run_id))

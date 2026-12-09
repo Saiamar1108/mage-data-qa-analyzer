@@ -92,13 +92,15 @@ export function pct(n?: number | null) {
 export type RunTab = 'explorer' | 'cases' | 'execution' | 'report' | 'logs'
 export const RUN_TABS: RunTab[] = ['explorer', 'cases', 'execution', 'report', 'logs']
 export type Route =
-  | { page: 'overview' } | { page: 'new' } | { page: 'sessions' }
+  | { page: 'overview' } | { page: 'new' } | { page: 'sessions' } | { page: 'schedules' } | { page: 'monitor' }
   | { page: 'run'; id: number; tab?: RunTab }
 
 export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean)
   if (parts[0] === 'new') return { page: 'new' }
   if (parts[0] === 'sessions') return { page: 'sessions' }
+  if (parts[0] === 'schedules') return { page: 'schedules' }
+  if (parts[0] === 'monitor') return { page: 'monitor' }
   if (parts[0] === 'runs' && /^\d+$/.test(parts[1] ?? '')) {
     const tab = RUN_TABS.find((t) => t === parts[2])
     return { page: 'run', id: Number(parts[1]), tab }
@@ -234,6 +236,7 @@ export function gapRows(g?: CoverageGaps | null): { what: string; total: number;
     row('Pages with more controls than were tried', g.trigger_capped, (x) => `${x.path} (${x.tried} of ${x.controls})`),
     row('Pages with more elements than the per-page limit', g.element_capped, (x) => `${x.path} (first ${x.limit} kept)`),
     row('Controls with no unique, stable locator (never guessed)', g.no_locator, (x) => `${x.path} (${x.controls}: ${x.examples.join(', ')})`),
+    row('Repeated controls represented by the first rows/items (rest not tried)', g.sampled, (x) => `${x.path} (${x.examples.join(', ')})`),
     row('Embedded frames from another site (never entered)', g.foreign_frames, (x) => `${x.host} (on ${x.path})`),
     row('Upload fields for file types AutoTest has no sample of', g.no_sample, (x) => `${x.field} (accepts ${x.accept})`),
     row('Further pages of an already-tested template', g.template_skipped, (x) => `${x.template}* (${x.skipped} skipped, e.g. ${x.examples.join(', ')})`),
@@ -250,4 +253,23 @@ export function infraHealth(i?: Infrastructure | null): 'danger' | 'warning' | '
   if (i.checks.some((c) => c.status === 'failed')) return 'danger'
   if (i.checks.some((c) => c.status === 'warning') || (i.apis?.with_errors ?? 0) > 0 || (i.apis?.slow ?? 0) > 0) return 'warning'
   return 'success'
+}
+
+/** Bytes as "12.3 MB". */
+export function formatBytes(n: number | null | undefined): string {
+  if (n == null) return '—'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let v = n, i = 0
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1 }
+  return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`
+}
+
+/** "in 3h", "in 2d"; for times in the future. */
+export function untilTime(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso) return ''
+  const s = Math.round((new Date(iso).getTime() - now) / 1000)
+  if (s <= 0) return 'due now'
+  if (s < 3600) return `in ${Math.max(1, Math.round(s / 60))}m`
+  if (s < 86400) return `in ${Math.round(s / 3600)}h`
+  return `in ${Math.round(s / 86400)}d`
 }

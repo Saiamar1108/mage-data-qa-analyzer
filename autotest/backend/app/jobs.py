@@ -207,6 +207,24 @@ class JobQueue:
         finally:
             db.close()
 
+    def oldest_queued_age_s(self) -> float | None:
+        """Seconds the oldest queued job has waited, or None when nothing is queued."""
+        db = self._db()
+        try:
+            row = db.execute("SELECT MIN(created_at) FROM jobs WHERE state='queued'").fetchone()
+        finally:
+            db.close()
+        if not row or not row[0]:
+            return None
+        try:
+            from datetime import datetime, timezone
+            created = datetime.fromisoformat(row[0])
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            return (datetime.now(timezone.utc) - created).total_seconds()
+        except ValueError:
+            return None
+
     def stats(self) -> dict[str, int]:
         db = self._db()
         try:
