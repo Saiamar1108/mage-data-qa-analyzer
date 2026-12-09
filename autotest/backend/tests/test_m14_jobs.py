@@ -154,6 +154,32 @@ def test_worker_shutdown_cancels_unfinished_jobs_after_the_grace_period(env, mon
     assert queue.history(rid)[0]["state"] == "cancelled"
 
 
+def test_shutdown_during_a_claim_still_cancels_the_claimed_job(env, monkeypatch):
+    """Regression (was flaky): stop() arriving after a job is claimed but before the loop registers it."""
+    store, queue, pipeline = env
+    monkeypatch.setattr(Pipeline, "_discover", _fake_stage(seconds=30))
+    claimed = threading.Event()
+    real_claim = queue.claim
+
+    def slow_claim(wid):
+        job = real_claim(wid)
+        if job:
+            claimed.set()
+            time.sleep(0.3)  # stop() lands here, before the job thread exists
+        return job
+
+    monkeypatch.setattr(queue, "claim", slow_claim)
+    rid = _run(store, RunStage.QUEUED)
+    queue.enqueue(rid, "discover")
+    worker = Worker(pipeline, poll_s=0.05).start()
+    assert claimed.wait(5)
+    started = time.monotonic()
+    worker.stop(grace_s=0.2)
+    assert time.monotonic() - started < 10
+    assert "worker shut down" in (store.get_run(rid)["error"] or "")
+    assert queue.history(rid)[0]["state"] == "cancelled"
+
+
 def test_queued_jobs_survive_a_restart(env, monkeypatch):
     store, queue, pipeline = env
     rid = _run(store, RunStage.QUEUED)

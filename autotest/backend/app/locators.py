@@ -34,6 +34,8 @@ def counter_pattern(name: str) -> str | None:
 
 def resolve(page, spec: LocatorSpec):
     """Return a live Playwright locator for ``spec``."""
+    if spec.frame:
+        page = page.frame_locator(spec.frame)  # same API (get_by_role, locator...) scoped to the iframe
     if spec.strategy == "test_id":
         return page.get_by_test_id(spec.value)
     if spec.strategy == "role":
@@ -49,6 +51,12 @@ def resolve(page, spec: LocatorSpec):
 
 def render(spec: LocatorSpec) -> str:
     """Return the equivalent Python source expression. Values are repr()-escaped."""
+    if spec.frame:
+        return _render(spec).replace("page.", f"page.frame_locator({spec.frame!r}).", 1)
+    return _render(spec)
+
+
+def _render(spec: LocatorSpec) -> str:
     if spec.strategy == "test_id":
         return f"page.get_by_test_id({spec.value!r})"
     if spec.strategy == "role":

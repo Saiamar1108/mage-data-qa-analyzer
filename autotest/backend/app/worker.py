@@ -123,16 +123,20 @@ class Worker:
         grace = float(os.getenv("AUTOTEST_WORKER_GRACE_S", "30")) if grace_s is None else grace_s
         self._stop.set()
         deadline = time.monotonic() + grace
-        for t, _ in list(self._running.values()):
+        # The loop may be part-way through a tick: a job it has just claimed is registered in _running only
+        # when that tick ends. Wait for the loop first, or such a job would be neither awaited nor cancelled.
+        if self.thread and self.thread is not threading.current_thread():
+            self.thread.join(max(5.0, grace))
+        with self._lock:
+            running = dict(self._running)
+        for t, _ in list(running.values()):
             t.join(max(0.0, deadline - time.monotonic()))
-        for job_id, (t, cancel) in list(self._running.items()):
+        for job_id, (t, cancel) in running.items():
             if t.is_alive():
                 log.warning("cancelling job %s: worker shutting down", job_id)
                 cancel.reason = "because the worker shut down"  # type: ignore[attr-defined]
                 cancel.set()
                 t.join(30)
-        if self.thread:
-            self.thread.join(5)
 
     def busy(self) -> int:
         return sum(t.is_alive() for t, _ in self._running.values())

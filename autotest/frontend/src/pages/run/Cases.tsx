@@ -16,11 +16,15 @@ export function Cases({ run, reload, disabled, onExecuted }: { run: RunDetail; r
   const [func, setFunc] = useState('all')
   const [status, setStatus] = useState<StatusFilter>('all')
   const [query, setQuery] = useState('')
+  const [automation, setAutomation] = useState<'all' | 'automated' | 'manual'>('all')
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [editing, setEditing] = useState<TestCase | null>(null)
   const [error, setError] = useState('')
   const [pending, setPending] = useState<string | null>(null)
-  const els = useMemo(() => new Map(run.screens.flatMap((s) => s.elements.map((e) => [e.id, e] as const))), [run.screens])
+  // row controls (a Delete in every row) are named by their label in manual cases
+  const els = useMemo(() => new Map(run.screens.flatMap((s) => [...s.elements,
+    ...(s.unlocated ?? []).map((u) => ({ id: u.id, kind: u.kind, label: u.count && u.count > 1 ? `${u.label} (one per row, ${u.count} rows)` : u.label } as Element))]
+    .map((e) => [e.id, e] as const))), [run.screens])
   const screens = useMemo(() => new Map(run.screens.map((s) => [s.id, s] as const)), [run.screens])
   const results = useMemo(() => new Map(run.results.map((r) => [r.test_case_id, r] as const)), [run.results])
   const functions = useMemo(() => [...new Set(run.test_cases.map((c) => c.functionality || 'Other'))].sort(), [run.test_cases])
@@ -28,10 +32,14 @@ export function Cases({ run, reload, disabled, onExecuted }: { run: RunDetail; r
   const cases = run.test_cases.filter((c) => (screen === 'all' || c.screen_id === screen)
     && (func === 'all' || (c.functionality || 'Other') === func)
     && (status === 'all' || c.status === status)
+    && (automation === 'all' || (c.automation ?? 'automated') === automation)
     && (!q || `${c.id} ${c.title} ${c.category} ${c.expected_result}`.toLowerCase().includes(q)))
-  const writes = run.test_cases.filter((c) => c.requires_writes).length
+  const writes = run.test_cases.filter((c) => c.requires_writes && c.automation !== 'manual').length
+  const manualCount = run.test_cases.filter((c) => c.automation === 'manual').length
   const readOnly = !run.options?.write_scope?.length && run.options?.write_mode !== 'test_env'
-  const approved = run.test_cases.filter((c) => c.status === 'approved').length
+  const approvedAll = run.test_cases.filter((c) => c.status === 'approved')
+  const approved = approvedAll.filter((c) => c.automation !== 'manual').length  // what will actually run
+  const approvedManual = approvedAll.length - approved
   const mandatory = run.test_cases.filter((c) => c.priority === 'P')
   const canEdit = !disabled && ['awaiting_review', 'completed', 'failed'].includes(run.stage)
   const byStatus = (s: StatusFilter) => run.test_cases.filter((c) => s === 'all' || c.status === s).length
@@ -74,6 +82,12 @@ export function Cases({ run, reload, disabled, onExecuted }: { run: RunDetail; r
             <option value="all">All functionality</option>
             {functions.map((f) => <option key={f} value={f}>{f}</option>)}
           </select>
+          {manualCount > 0 && (
+            <select value={automation} onChange={(e) => setAutomation(e.target.value as typeof automation)} aria-label="Automation">
+              <option value="all">Automated and manual</option>
+              <option value="automated">Automated only</option>
+              <option value="manual">Manual only ({manualCount})</option>
+            </select>)}
           <Segmented label="Review status" value={status} onChange={setStatus} items={[
             { id: 'all', label: 'All', count: byStatus('all') }, { id: 'pending', label: 'Pending', count: byStatus('pending') },
             { id: 'approved', label: 'Approved', count: byStatus('approved') }, { id: 'rejected', label: 'Rejected', count: byStatus('rejected') }]} />
@@ -100,8 +114,10 @@ export function Cases({ run, reload, disabled, onExecuted }: { run: RunDetail; r
       </Card>
 
       <div className="action-bar">
-        <span className="action-bar-text"><b>{approved}</b> of <b>{run.test_cases.length}</b> approved
-          {approved > 0 && <span className="muted"> · {run.test_cases.filter((c) => c.status === 'approved' && c.priority === 'P').length} mandatory</span>}</span>
+        <span className="action-bar-text"><b>{approvedAll.length}</b> of <b>{run.test_cases.length}</b> approved
+          {approvedAll.length > 0 && <span className="muted"> · {approvedAll.filter((c) => c.priority === 'P').length} mandatory</span>}
+          {approvedManual > 0 && <span className="muted" title="Listed for a tester. AutoTest never runs them and never counts them as passed or failed.">
+            {' '}· {approvedManual} manual (listed, not run)</span>}</span>
         <span className="spacer" />
         {!canEdit && disabled && <span className="small muted row"><Spinner /> Run in progress</span>}
         <Button variant="primary" icon="play" disabled={!canEdit || !approved} loading={pending === 'execute'}
@@ -128,7 +144,9 @@ function CaseRow(props: {
         <div className="case-title-line">
           <span className="case-id">{c.id}</span>
           <button className="case-title" onClick={props.onToggle}>{c.title}</button>
-          {c.requires_writes && <Badge tone="warning" title="Needs approved write mode">writes</Badge>}
+          {c.automation === 'manual'
+            ? <Badge tone="info" title={`AutoTest will not run this: ${c.manual_reason ?? ''}`}>manual · not automated</Badge>
+            : c.requires_writes && <Badge tone="warning" title="Needs approved write mode">writes</Badge>}
           <LevelBadge level={c.verification_level} />
           {result && <OutcomeBadge outcome={result.outcome} title={result.message} />}
         </div>
@@ -142,6 +160,7 @@ function CaseRow(props: {
         </div>
         {open && (
           <div className="case-detail">
+            {c.automation === 'manual' && <div><div className="detail-label">Why AutoTest does not run it</div><div>{c.manual_reason}</div></div>}
             {c.objective && <div><div className="detail-label">Objective</div><div>{c.objective}</div></div>}
             <div><div className="detail-label">Steps</div>
               <ol className="step-list">{c.steps.map((s, i) => <li key={i}>{describeStep(s, els, screens)}</li>)}</ol></div>

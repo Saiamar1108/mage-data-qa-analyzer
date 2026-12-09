@@ -15,14 +15,28 @@ export interface Element {
 export interface Screen {
   id: string; url: string; path: string; title: string; status_code?: number | null
   name: string; purpose: string; screenshot?: string | null; headings: string[]
-  elements: Element[]; error?: string | null
+  elements: Element[]; error?: string | null; unlocated?: RowControl[]
   kind: 'page' | 'state'; parent_id?: string | null; entry: string[]; trigger_label: string
   template?: string; canonical?: string | null
   setup?: { screen_id: string; element_id: string }[]
   via?: { form_action: string; value: string; kind: 'results' | 'no-results'; field_label?: string } | null
   // test-environment mode: the add -> edit -> delete flow observed with AutoTest's own record
   lifecycle?: { list_path: string; created: boolean; edit: { name: string; save: string } | null
-    delete: { name: string; confirm?: string | null } | null; left_behind: string[]; blocked: string[] } | null
+    delete: { name: string; confirm?: string | null } | null; left_behind: string[]; blocked: string[]
+    details?: { role: string; name: string } | null
+    validation?: InvalidSave[]; creations?: CreateVariant[] } | null
+}
+
+// test-environment mode: one invalid save tried on the add form, and what the application did
+export interface InvalidSave {
+  id: string; kind: 'duplicate' | 'too_long' | 'bad_format' | 'empty' | 'special'; field_id: string; value: string
+  format?: string; message?: string | null; outcome: 'rejected' | 'accepted' | 'browser' | 'unclear'
+}
+
+// test-environment mode: another way of adding a record, and what its row and page showed
+export interface CreateVariant {
+  id: string; kind: 'optional' | 'option' | 'checkbox'; field_id?: string; overrides: Record<string, string>
+  row_shows: string[]; row_hides: string[]; details_shows: string[]; details_hides: string[]; outcome: string
 }
 
 export interface Step {
@@ -32,6 +46,9 @@ export interface Step {
 
 export type Review = 'pending' | 'approved' | 'rejected'
 
+/** A control seen several times without a unique locator (a Delete in every row): listing only. */
+export interface RowControl { id: string; kind: string; label: string; count?: number }
+
 export interface TestCase {
   id: string; screen_id: string; title: string; category: string; priority: 'P' | ''
   steps: Step[]; expected_result: string; status: Review; source: string
@@ -39,7 +56,9 @@ export interface TestCase {
   requires_writes?: boolean
   objective?: string; severity?: Severity | ''
   /** Computed by the backend from the validated steps: what a pass of this case proves. */
-  verification_level?: Level | ''; verifies?: string[]; trace?: string[]
+  verification_level?: Level | 'manual' | ''; verifies?: string[]; trace?: string[]
+  /** manual: a control AutoTest saw but will not use (job, payment, existing data...). Listed, never run. */
+  automation?: 'automated' | 'manual'; manual_reason?: string
 }
 export type Level = 'presence' | 'state' | 'interaction' | 'navigation' | 'outcome'
 export type Severity = 'critical' | 'major' | 'minor' | 'trivial'
@@ -63,10 +82,41 @@ export interface Coverage {
 export interface Bucket { tests: number; mandatory: number; passed: number; failed: number; blocked: number; skipped: number }
 export interface Duplicate { screen_id: string; title: string; duplicate_of: string; reason: string }
 
+export interface InfraCheck { name: string; status: 'ok' | 'warning' | 'failed' | 'not_checked'; detail: string; ms?: number }
+export interface ApiEndpoint {
+  method: string; path: string; count: number; statuses: Record<string, number>; median_ms: number | null
+  max_ms: number | null; server_errors: number; client_errors: number; failures: string[]; slow: boolean
+}
+/** Read-only checks of the target before exploring, plus the API calls the app made while it was explored. */
+export interface Infrastructure {
+  target: string; checked_at: string; checks: InfraCheck[]; not_checked: string[]
+  apis?: { endpoints: ApiEndpoint[]; total_calls: number; with_errors: number; slow: number }
+}
+
+/** What exploring did not reach (no tests exist for any of it). `items` lists up to 50; `total` is exact. */
+export interface GapList<T> { total: number; items: T[] }
+export interface CoverageGaps {
+  stopped_by?: 'screen_limit' | 'time_limit' | 'bot_challenge' | null
+  limits?: { max_screens: number; max_depth: number; time_budget_s: number }
+  unvisited_pages?: GapList<string>; unvisited_searches?: GapList<string>; unexplored_filters?: GapList<string>
+  unprobed_controls?: GapList<{ path: string; controls: number }>; too_deep?: GapList<string>
+  trigger_capped?: GapList<{ path: string; controls: number; tried: number }>
+  element_capped?: GapList<{ path: string; limit: number }>
+  no_locator?: GapList<{ path: string; controls: number; examples: string[] }>
+  foreign_frames?: GapList<{ host: string; path: string }>
+  no_sample?: GapList<{ field: string; accept: string }>
+  template_skipped?: GapList<{ template: string; skipped: number; examples: string[] }>
+  unsafe_links?: GapList<{ path: string; label?: string | null }>
+  login_redirects?: GapList<string>; off_origin?: GapList<string>
+  deeper_states?: GapList<{ path: string; after: string; controls: number; reason: string }>
+}
+
 export interface Summary {
   total?: number; passed?: number; failed?: number; skipped?: number; error?: number
   pass_rate?: number; mandatory_failed?: number; screens_discovered?: number; screens_covered?: number
   coverage?: Coverage[]; generation_warnings?: string[]; exploration_warnings?: string[]
+  coverage_gaps?: CoverageGaps
+  infrastructure?: Infrastructure
   flaky?: number; retried?: number; stable_pass_rate?: number
   generation_stats?: GenerationStats
   blocked?: number; verified?: number; pass_rate_all?: number; mode?: string; write_scope?: string[]
@@ -78,6 +128,9 @@ export interface Summary {
   failure_kinds?: Record<string, number>; log_totals?: Record<string, number>
   stability?: { executions: number; cases_compared: number; consistent_pct: number | null }
   verification_levels?: Record<Level, { tests: number; passed: number }>
+  generated_manual?: number
+  manual?: { approved: number; by_reason: Record<string, number>
+    cases: { test_case_id: string; title: string; screen_id: string; priority: string; reason: string }[] }
 }
 
 export interface GenerationStats {

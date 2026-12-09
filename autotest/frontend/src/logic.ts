@@ -1,5 +1,5 @@
 /** Pure presentation logic, kept separate from components so it can be unit-tested. */
-import type { Element, Result, Screen, Step } from './api'
+import type { CoverageGaps, Element, Infrastructure, Result, Screen, Step } from './api'
 
 /** Comma/newline separated path patterns -> trimmed list. Each must start with '/'. */
 export function parsePaths(text: string): { paths: string[]; invalid: string[] } {
@@ -22,7 +22,9 @@ export function describeStep(step: Step, els: Map<string, Element>, screens: Map
       return `Open ${sc?.name || ''} (${sc?.path ?? step.screen_id})${setup}`
     }
     case 'click': return `Click ${name}${el?.writes ? ' (changes server state)' : ''}`
-    case 'fill': return step.value === '' && !step.secret_env ? `Clear ${name}` : `Fill ${name} with ${val}`
+    case 'fill':
+      if (step.value == null && !step.secret_env) return `Fill ${name}`  // manual cases: the tester picks the data
+      return step.value === '' && !step.secret_env ? `Clear ${name}` : `Fill ${name} with ${val}`
     case 'select': return `Select ${val} in ${name}`
     case 'check': return `Check ${name}`
     case 'reload': return 'Reload the page'
@@ -48,6 +50,34 @@ export function describeStep(step: Step, els: Map<string, Element>, screens: Map
       if (step.value === 'create') return `Add a record named autotest-… with the form, then expect it on ${list}`
       if (step.value === 'edit') return `Rename that record to autotest-edited-… in its row, then expect only the new name on ${list}`
       if (step.value === 'delete') return `Delete that record in its row, then expect it to be gone from ${list}`
+      if (step.value === 'details') return `Open that record's page from the link in its row, then expect its current name there`
+      const c = step.value?.startsWith('create:')
+        ? sc?.lifecycle?.creations?.find(x => x.id === step.value!.slice(7)) : undefined
+      if (c) {
+        const label = (id: string) => sc?.elements.find(e => e.id === id)?.label || id
+        const shown = (t: string) => t.replace('{name}', 'autotest-…')
+        const what = c.kind === 'optional'
+          ? `the optional fields filled (${Object.keys(c.overrides).map(label).join(', ')})`
+          : c.kind === 'option' ? `${label(c.field_id!)} "${c.overrides[c.field_id!]}"`
+          : `${label(c.field_id!)} ${c.overrides[c.field_id!] === 'check' ? 'ticked' : 'not ticked'}`
+        const checks = [...c.row_shows.map(t => `its row shows "${shown(t)}"`),
+          ...c.row_hides.map(t => `its row does not show "${shown(t)}"`)]
+        return `Add a record named autotest-… with ${what}, then expect it on ${list}` +
+          (checks.length ? `; ${checks.join('; ')}` : '')
+      }
+      const v = step.value?.startsWith('reject:')
+        ? sc?.lifecycle?.validation?.find(x => x.id === step.value!.slice(7)) : undefined
+      if (v) {
+        const field = sc?.elements.find(e => e.id === v.field_id)?.label || v.field_id
+        const what = {
+          duplicate: `a second record with the same ${field}`, too_long: `a ${field} that is too long`,
+          bad_format: `a ${field} that is not a valid ${v.format ?? 'value'}`, empty: `an empty ${field}`,
+          special: `a ${field} of special characters only`,
+        }[v.kind]
+        const msg = (v.message ?? '').replace('{name}', 'autotest-…')
+        return `Save the form with ${what}, then expect "${msg}" and ` +
+          (v.kind === 'duplicate' ? `the first record still shown once on ${list}` : `no new record on ${list}`)
+      }
       return `Lifecycle ${val}`
     }
     default: return step.action
@@ -125,9 +155,9 @@ export function countsFromResults(results: { outcome: string }[]) {
 export const isLegacy = (s: SummaryLike) => (s?.total ?? 0) > 0 && s?.blocked === undefined
 
 /** Approved cases that have no result in the latest execution. */
-export function notRunCount(cases: { id: string; status: string }[], results: { test_case_id: string }[]) {
-  const ran = new Set(results.map((r) => r.test_case_id))
-  return cases.filter((c) => c.status === 'approved' && !ran.has(c.id)).length
+export function notRunCount(cases: { id: string; status: string; automation?: string }[], results: { test_case_id: string }[]) {
+  const ran = new Set(results.map((r) => r.test_case_id))  // manual cases are never run: they are not "not run"
+  return cases.filter((c) => c.status === 'approved' && c.automation !== 'manual' && !ran.has(c.id)).length
 }
 
 export function originOf(url: string): string {
@@ -181,4 +211,42 @@ export function writeModeLabel(options?: { write_scope?: string[]; write_mode?: 
   if (options?.write_mode === 'test_env') return 'Test environment (own autotest-… data)'
   if (options?.write_scope?.length) return `Approved writes: ${options.write_scope.join(', ')}`
   return 'Read-only'
+}
+
+export const STOP_REASONS: Record<string, string> = {
+  screen_limit: 'the screen limit was reached', time_limit: 'the exploration time limit was reached',
+  bot_challenge: 'the site showed a bot-protection challenge',
+}
+
+/** Rows for "Not explored": what exploring left out, by cause, with examples. Empty kinds are dropped. */
+export function gapRows(g?: CoverageGaps | null): { what: string; total: number; examples: string[] }[] {
+  if (!g) return []
+  const row = <T,>(what: string, list: { total: number; items: T[] } | undefined, fmt: (x: T) => string) =>
+    ({ what, total: list?.total ?? 0, examples: (list?.items ?? []).map(fmt) })
+  const s = (x: string) => x
+  return [
+    row('Pages found but never opened (limit reached)', g.unvisited_pages, s),
+    row('Search pages never opened (limit reached)', g.unvisited_searches, s),
+    row('Filter/sort results never opened', g.unexplored_filters, s),
+    row('Pages whose menus/tabs/controls were not tried', g.unprobed_controls, (x) => `${x.path} (${x.controls} control${x.controls === 1 ? '' : 's'})`),
+    row('Links deeper than the depth limit', g.too_deep, s),
+    row('Pages with more controls than were tried', g.trigger_capped, (x) => `${x.path} (${x.tried} of ${x.controls})`),
+    row('Pages with more elements than the per-page limit', g.element_capped, (x) => `${x.path} (first ${x.limit} kept)`),
+    row('Controls with no unique, stable locator (never guessed)', g.no_locator, (x) => `${x.path} (${x.controls}: ${x.examples.join(', ')})`),
+    row('Embedded frames from another site (never entered)', g.foreign_frames, (x) => `${x.host} (on ${x.path})`),
+    row('Upload fields for file types AutoTest has no sample of', g.no_sample, (x) => `${x.field} (accepts ${x.accept})`),
+    row('Further pages of an already-tested template', g.template_skipped, (x) => `${x.template}* (${x.skipped} skipped, e.g. ${x.examples.join(', ')})`),
+    row('Links never followed for safety (logout, delete, payment…)', g.unsafe_links, (x) => (x.label ? `${x.path} (${x.label})` : x.path)),
+    row('Pages that redirected to the login page', g.login_redirects, s),
+    row('Pages that redirected to another site', g.off_origin, s),
+    row('Opened menus / form steps whose new controls were not tried', g.deeper_states, (x) => `${x.path} after '${x.after}' (${x.controls} control${x.controls === 1 ? '' : 's'}: ${x.reason})`),
+  ].filter((r) => r.total > 0)
+}
+
+/** Worst infrastructure result: failed > warning > ok. API endpoints with server errors count as warnings. */
+export function infraHealth(i?: Infrastructure | null): 'danger' | 'warning' | 'success' | 'neutral' {
+  if (!i?.checks?.length) return 'neutral'
+  if (i.checks.some((c) => c.status === 'failed')) return 'danger'
+  if (i.checks.some((c) => c.status === 'warning') || (i.apis?.with_errors ?? 0) > 0 || (i.apis?.slow ?? 0) > 0) return 'warning'
+  return 'success'
 }

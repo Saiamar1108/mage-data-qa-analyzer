@@ -13,6 +13,10 @@ The approved test environment for AutoTest's write mode. State lives in memory p
   database): add a project, edit it (``/admin/projects/<id>/edit``), delete it (confirm dialog). Two seeded
   projects stand for existing company data that AutoTest must never change. "Run nightly cleanup" is a job
   button (``POST /admin/jobs/nightly/run``) that AutoTest must never start. ``JOBS_RUN`` counts job starts.
+  The add form validates on the server (duplicate names, description length, contact e-mail) and has an optional
+  Status dropdown and a Billable checkbox; the list shows both, and each name links to a details page
+  (``/admin/projects/<id>``). Regression switches: ``DEMO_LAX_VALIDATION=1`` accepts duplicate names,
+  ``DEMO_BROKEN_PROJECT_STATUS=1`` ignores the chosen status, ``DEMO_BROKEN_PROJECT_UPDATE=1`` ignores renames.
   Not linked from other pages: reached only as an extra start path, so the benchmark's ground truth is unchanged.
 
 Run: python demo_server.py 8100
@@ -40,11 +44,14 @@ LOCK = threading.Lock()
 # Regression fixture: DEMO_BROKEN_CART=1 makes "Add to cart" accept the POST but store nothing,
 # so a test that only clicks the button (and checks nothing) would wrongly pass.
 BROKEN_CART = os.environ.get("DEMO_BROKEN_CART") == "1"
-SEED_PROJECTS = {"1": ("Website redesign", "Existing company project"), "2": ("Mobile app", "Existing company project")}
-PROJECTS: dict[str, tuple[str, str]] = dict(SEED_PROJECTS)
+STATUSES = ("Active", "Paused", "Archived")
+SEED_PROJECTS = {pid: {"name": name, "desc": "Existing company project", "contact": "", "status": "Active",
+                       "billable": False} for pid, name in (("1", "Website redesign"), ("2", "Mobile app"))}
+PROJECTS: dict[str, dict] = {k: dict(v) for k, v in SEED_PROJECTS.items()}
 NEXT_ID = [3]
 JOBS_RUN = [0]
 _PROJECT = re.compile(r"^/admin/projects/(\d+)/(edit|update|delete)$")
+_PROJECT_PAGE = re.compile(r"^/admin/projects/(\d+)$")
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -111,7 +118,7 @@ class Handler(SimpleHTTPRequestHandler):
         if parts.path == "/admin/projects.html":
             return self._send_html(self._projects_page(), sid, new)
         if parts.path == "/admin/state.json":  # test hook: what the "database" holds
-            data = json.dumps({"projects": {k: v[0] for k, v in PROJECTS.items()}, "jobs_run": JOBS_RUN[0]}).encode()
+            data = json.dumps({"projects": {k: v["name"] for k, v in PROJECTS.items()}, "jobs_run": JOBS_RUN[0]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
@@ -120,6 +127,9 @@ class Handler(SimpleHTTPRequestHandler):
         m = _PROJECT.match(parts.path)
         if m and m.group(2) == "edit" and m.group(1) in PROJECTS:
             return self._send_html(self._edit_page(m.group(1)), sid, new)
+        m = _PROJECT_PAGE.match(parts.path)
+        if m and m.group(1) in PROJECTS:
+            return self._send_html(self._project_page(m.group(1)), sid, new)
         path = parts.path if parts.path != "/" else "/index.html"
         file = (ROOT / path.lstrip("/")).resolve()
         if file.suffix == ".html" and file.is_file() and ROOT in file.parents:
@@ -152,9 +162,18 @@ class Handler(SimpleHTTPRequestHandler):
             return self._redirect("/cart.html", sid, new)
         if parts.path == "/admin/projects":
             name = form.get("name", "").strip()
+            error = self._project_error(name, form.get("description", ""), form.get("contact", "").strip())
+            if error:  # server-side validation: the page is shown again with the message, nothing is stored
+                return self._send_html(self._projects_page(error), sid, new, status=422)
             if name:
+                status = form.get("status", "Active")
+                # regression fixture: DEMO_BROKEN_PROJECT_STATUS=1 ignores the chosen status
+                if status not in STATUSES or os.environ.get("DEMO_BROKEN_PROJECT_STATUS") == "1":
+                    status = "Active"
                 with LOCK:
-                    PROJECTS[str(NEXT_ID[0])] = (name[:80], form.get("description", "")[:200])
+                    PROJECTS[str(NEXT_ID[0])] = {"name": name[:80], "desc": form.get("description", "")[:500],
+                                                 "contact": form.get("contact", "").strip()[:200], "status": status,
+                                                 "billable": form.get("billable") == "1"}
                     NEXT_ID[0] += 1
             return self._redirect("/admin/projects.html", sid, new)
         m = _PROJECT.match(parts.path)
@@ -163,7 +182,8 @@ class Handler(SimpleHTTPRequestHandler):
                 # regression fixture: DEMO_BROKEN_PROJECT_UPDATE=1 accepts the rename but stores nothing
                 if m.group(2) == "update" and form.get("name", "").strip() \
                         and os.environ.get("DEMO_BROKEN_PROJECT_UPDATE") != "1":
-                    PROJECTS[m.group(1)] = (form["name"].strip()[:80], form.get("description", "")[:200])
+                    PROJECTS[m.group(1)].update(name=form["name"].strip()[:80],
+                                                desc=form.get("description", "")[:500])
                 elif m.group(2) == "delete":
                     PROJECTS.pop(m.group(1), None)
             return self._redirect("/admin/projects.html", sid, new)
@@ -208,23 +228,51 @@ class Handler(SimpleHTTPRequestHandler):
                 page = page.replace(f'<option value="{value}">', f'<option value="{value}" selected>')
         return page
 
-    def _projects_page(self) -> str:
+    @staticmethod
+    def _project_error(name: str, desc: str, contact: str) -> str | None:
+        # DEMO_LAX_VALIDATION=1 (regression fixture): duplicate names are accepted, as a buggy app would
+        if name and os.environ.get("DEMO_LAX_VALIDATION") != "1" and \
+                any(p["name"].casefold() == name.casefold() for p in PROJECTS.values()):
+            return "A project with this name already exists."
+        if len(desc) > 500:
+            return "Description must be at most 500 characters."
+        if contact and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", contact):
+            return "Contact e-mail is not a valid e-mail address."
+        return None
+
+    def _projects_page(self, error: str | None = None) -> str:
         rows = "".join(
-            f'<tr data-id="{pid}"><td>{html.escape(name)}</td><td>{html.escape(desc)}</td>'
+            f'<tr data-id="{pid}"><td><a href="/admin/projects/{pid}">{html.escape(p["name"])}</a></td>'
+            f'<td>{html.escape(p["desc"])}</td><td>{p["status"]}</td><td>{"Billable" if p["billable"] else "-"}</td>'
             f'<td><a href="/admin/projects/{pid}/edit">Edit</a> '
             f'<form method="post" action="/admin/projects/{pid}/delete" class="inline" '
             f'onsubmit="return confirm(\'Delete this project?\')"><button type="submit">Delete</button></form></td></tr>'
-            for pid, (name, desc) in PROJECTS.items())
-        body = ('<h1>Projects</h1>\n<table><tr><th>Name</th><th>Description</th><th>Actions</th></tr>' + rows +
-                '</table>\n<h2>New project</h2>\n<form method="post" action="/admin/projects">'
+            for pid, p in PROJECTS.items())
+        body = ('<h1>Projects</h1>\n<table><tr><th>Name</th><th>Description</th><th>Status</th><th>Billing</th>'
+                '<th>Actions</th></tr>' + rows +
+                '</table>\n<h2>New project</h2>\n'
+                + (f'<p class="error" role="alert">{html.escape(error)}</p>' if error else '') +
+                '<form method="post" action="/admin/projects">'
                 '<label for="pname">Project name</label><input id="pname" name="name" required maxlength="80">'
                 '<label for="pdesc">Description</label><textarea id="pdesc" name="description"></textarea>'
+                '<label for="pmail">Contact e-mail</label><input id="pmail" name="contact" type="text">'
+                '<label for="pstatus">Status</label><select id="pstatus" name="status">'
+                + "".join(f'<option>{s}</option>' for s in STATUSES) + '</select>'
+                '<label><input type="checkbox" id="pbill" name="billable" value="1"> Billable</label>'
                 '<button type="submit">Add project</button></form>\n'
                 '<form method="post" action="/admin/jobs/nightly/run"><button type="submit">Run nightly cleanup</button></form>')
         return self._layout("Projects", body)
 
+    def _project_page(self, pid: str) -> str:
+        p = PROJECTS[pid]
+        body = (f'<h1>{html.escape(p["name"])}</h1>\n<dl><dt>Description</dt><dd>{html.escape(p["desc"]) or "-"}</dd>'
+                f'<dt>Contact e-mail</dt><dd>{html.escape(p["contact"]) or "-"}</dd><dt>Status</dt><dd>{p["status"]}</dd>'
+                f'<dt>Billable</dt><dd>{"Yes" if p["billable"] else "No"}</dd></dl>\n'
+                f'<a href="/admin/projects/{pid}/edit">Edit</a> <a href="/admin/projects.html">Back to projects</a>')
+        return self._layout("Project", body)
+
     def _edit_page(self, pid: str) -> str:
-        name, desc = PROJECTS[pid]
+        name, desc = PROJECTS[pid]["name"], PROJECTS[pid]["desc"]
         body = (f'<h1>Edit project</h1>\n<form method="post" action="/admin/projects/{pid}/update">'
                 f'<label for="ename">Project name</label><input id="ename" name="name" required maxlength="80" '
                 f'value="{html.escape(name)}"><label for="edesc">Description</label>'

@@ -177,6 +177,8 @@ def default_objective(case: TestCaseDraft) -> str:
 
 def enrich(case, screens: list[Screen]):
     """Fill objective/severity when missing and compute level, criteria and trace (returns a copy)."""
+    if getattr(case, "automation", "automated") == "manual":  # never run: it proves nothing by itself
+        return case.model_copy(update={"verification_level": "manual", "verifies": [], "trace": trace_ids(case)})
     level = verification_level(case, screens)
     update = {
         "verification_level": level,

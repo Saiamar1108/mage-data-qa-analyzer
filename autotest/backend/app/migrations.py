@@ -83,12 +83,19 @@ def _m5_run_connections(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE runs ADD COLUMN connections TEXT")
 
 
+def _m6_run_version(db: sqlite3.Connection) -> None:
+    # raised by every change to a run or its screens, cases and results: GET /api/runs/{id} answers 304 when the
+    # page already has this version, instead of rebuilding a response of several MB every 1.5 s
+    db.execute("ALTER TABLE runs ADD COLUMN version INTEGER NOT NULL DEFAULT 0")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline", _m1_baseline),
     (2, "audit_log", _m2_audit_log),
     (3, "jobs", _m3_jobs),
     (4, "credentials", _m4_credentials),
     (5, "run_connections", _m5_run_connections),
+    (6, "run_version", _m6_run_version),
 ]
 LATEST = MIGRATIONS[-1][0]
 

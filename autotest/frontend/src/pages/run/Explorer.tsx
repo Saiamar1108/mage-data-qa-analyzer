@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { fileUrl } from '../../api'
 import type { RunDetail, Screen } from '../../api'
-import { Badge, Button, EmptyState, Icon, Modal, SearchInput, Segmented, Spinner } from '../../ui'
+import { Badge, Button, Callout, EmptyState, Icon, Modal, SearchInput, Segmented, Spinner } from '../../ui'
+import { gapRows, infraHealth, STOP_REASONS } from '../../logic'
 
 type Kind = 'all' | 'page' | 'state' | 'error'
 
@@ -25,6 +26,10 @@ export function Explorer({ run, onCases }: { run: RunDetail; onCases: () => void
   const count = (k: Kind) => run.screens.filter((s) => match(s, k)).length
   const shown = run.screens.filter((s) => match(s, kind) && (!query || `${s.id} ${s.name} ${s.title} ${s.path}`.toLowerCase().includes(query.toLowerCase())))
   const warnings = run.summary?.exploration_warnings ?? []
+  const gaps = run.summary?.coverage_gaps
+  const gapList = gapRows(gaps)
+  const infra = run.summary?.infrastructure
+  const infraTone = infraHealth(infra)
 
   return (
     <div>
@@ -39,6 +44,54 @@ export function Explorer({ run, onCases }: { run: RunDetail; onCases: () => void
           <summary>{warnings.length} exploration note{warnings.length === 1 ? '' : 's'}</summary>
           <ul className="muted" style={{ margin: '8px 0 0', paddingLeft: 18 }}>{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
         </details>
+      )}
+      {infra && infra.checks?.length > 0 && (
+        <details className="small" style={{ marginBottom: 14 }} data-testid="infrastructure">
+          <summary>
+            Infrastructure: <Badge tone={infraTone}>{infraTone === 'success' ? 'all checks passed' : infraTone === 'danger' ? 'a check failed' : 'warnings'}</Badge>
+            {' '}{infra.checks.map((c) => `${c.name} ${c.status === 'ok' ? '✓' : c.status}`).join(' · ')}
+          </summary>
+          <div className="table-wrap" style={{ marginTop: 8 }}><table>
+            <tbody>{infra.checks.map((c) => (
+              <tr key={c.name}><td>{c.name}</td><td><Badge tone={c.status === 'ok' ? 'success' : c.status === 'failed' ? 'danger' : c.status === 'warning' ? 'warning' : 'neutral'}>{c.status}</Badge></td>
+                <td className="muted">{c.ms != null ? `${c.ms} ms` : ''}</td><td>{c.detail}</td></tr>))}
+            </tbody>
+          </table></div>
+          {infra.apis && infra.apis.endpoints.length > 0 && (
+            <>
+              <p className="muted" style={{ margin: '8px 0 4px' }}>
+                API requests the application made while it was explored: {infra.apis.total_calls} calls to {infra.apis.endpoints.length} endpoints,
+                {' '}{infra.apis.with_errors} with server errors, {infra.apis.slow} slow (recorded passively).
+              </p>
+              <div className="table-wrap"><table><tbody>{infra.apis.endpoints.slice(0, 30).map((e) => (
+                <tr key={`${e.method} ${e.path}`}><td><code>{e.method} {e.path}</code></td><td>{e.count}×</td>
+                  <td className="muted">{Object.entries(e.statuses).map(([k, v]) => `${k}×${v}`).join(', ')}</td>
+                  <td className="muted">{e.median_ms != null ? `${e.median_ms} ms median` : ''}</td>
+                  <td>{e.server_errors > 0 && <Badge tone="danger">{e.server_errors} server error{e.server_errors === 1 ? '' : 's'}</Badge>}
+                    {e.slow && <Badge tone="warning">slow</Badge>}</td></tr>))}
+              </tbody></table></div>
+            </>
+          )}
+          <ul className="muted" style={{ margin: '8px 0 0', paddingLeft: 18 }}>{infra.not_checked.map((n, i) => <li key={i}>Not checked: {n}</li>)}</ul>
+        </details>
+      )}
+      {gapList.length > 0 && (
+        <div style={{ marginBottom: 14 }}>
+          <Callout tone={gaps?.stopped_by ? 'warning' : 'info'} title={gaps?.stopped_by
+            ? `Not everything was explored: ${STOP_REASONS[gaps.stopped_by] ?? gaps.stopped_by}`
+            : 'Some parts of the site were left out on purpose'}>
+            Nothing listed here has generated tests, and pass rates cover only what was explored.
+          </Callout>
+          <details className="small" style={{ marginTop: 8 }} data-testid="coverage-gaps">
+            <summary>Not explored: {gapList.map((r) => `${r.total} ${r.what.toLowerCase()}`).join(' · ')}</summary>
+            {gapList.map((r) => (
+              <div key={r.what} style={{ marginTop: 8 }}>
+                <b>{r.what}</b> <span className="muted">({r.total}{r.examples.length < r.total ? `, first ${r.examples.length} shown` : ''})</span>
+                <ul className="muted" style={{ margin: '4px 0 0', paddingLeft: 18 }}>{r.examples.map((x, i) => <li key={i}>{x}</li>)}</ul>
+              </div>
+            ))}
+          </details>
+        </div>
       )}
       {shown.length ? (
         <div className="screen-grid">

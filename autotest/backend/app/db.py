@@ -18,6 +18,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _bump(db: sqlite3.Connection, run_id: int) -> None:
+    """A change to the run or its screens, cases or results: a new version for conditional GETs."""
+    db.execute("UPDATE runs SET version = version + 1 WHERE id=?", (run_id,))
+
+
 class Store:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -41,7 +46,7 @@ class Store:
                               (*[s.value for s in active], cutoff)).fetchall()
             orphans = [r["id"] for r in rows if r["id"] not in active_run_ids]
             for run_id in orphans:
-                db.execute("UPDATE runs SET stage=?, error=?, updated_at=? WHERE id=?",
+                db.execute("UPDATE runs SET stage=?, error=?, updated_at=?, version = version + 1 WHERE id=?",
                            (RunStage.FAILED.value, "Interrupted: no worker is processing this run; start it again.",
                             _now(), run_id))
             return orphans
@@ -61,18 +66,18 @@ class Store:
     def set_stage(self, run_id: int, stage: RunStage, message: str = "", error: str | None = None) -> None:
         with self._lock, self._conn() as db:
             db.execute(
-                "UPDATE runs SET stage=?, message=?, error=?, updated_at=? WHERE id=?",
+                "UPDATE runs SET stage=?, message=?, error=?, updated_at=?, version = version + 1 WHERE id=?",
                 (stage.value, message, error, _now(), run_id),
             )
 
     def set_summary(self, run_id: int, summary: dict[str, Any]) -> None:
         with self._lock, self._conn() as db:
-            db.execute("UPDATE runs SET summary=?, updated_at=? WHERE id=?",
+            db.execute("UPDATE runs SET summary=?, updated_at=?, version = version + 1 WHERE id=?",
                        (json.dumps(summary), _now(), run_id))
 
     def set_connections(self, run_id: int, forms: list[dict[str, Any]]) -> None:
         with self._lock, self._conn() as db:
-            db.execute("UPDATE runs SET connections=? WHERE id=?", (json.dumps(forms), run_id))
+            db.execute("UPDATE runs SET connections=?, version = version + 1 WHERE id=?", (json.dumps(forms), run_id))
 
     def get_run(self, run_id: int) -> dict[str, Any] | None:
         with self._conn() as db:
@@ -94,6 +99,7 @@ class Store:
             db.execute("DELETE FROM screens WHERE run_id=?", (run_id,))
             db.executemany("INSERT INTO screens (run_id, id, data) VALUES (?, ?, ?)",
                            [(run_id, s.id, s.model_dump_json()) for s in screens])
+            _bump(db, run_id)
 
     def get_screens(self, run_id: int) -> list[Screen]:
         with self._conn() as db:
@@ -106,16 +112,23 @@ class Store:
             db.execute("DELETE FROM test_cases WHERE run_id=?", (run_id,))
             db.executemany("INSERT INTO test_cases (run_id, id, data) VALUES (?, ?, ?)",
                            [(run_id, c.id, c.model_dump_json()) for c in cases])
+            _bump(db, run_id)
 
     def upsert_test_case(self, run_id: int, case: TestCase) -> None:
+        self.upsert_test_cases(run_id, [case])
+
+    def upsert_test_cases(self, run_id: int, cases: list[TestCase]) -> None:
+        """Insert or replace several cases in one transaction (one commit, not one per case)."""
         with self._lock, self._conn() as db:
-            db.execute("INSERT OR REPLACE INTO test_cases (run_id, id, data) VALUES (?, ?, ?)",
-                       (run_id, case.id, case.model_dump_json()))
+            db.executemany("INSERT OR REPLACE INTO test_cases (run_id, id, data) VALUES (?, ?, ?)",
+                           [(run_id, c.id, c.model_dump_json()) for c in cases])
+            _bump(db, run_id)
 
     def delete_test_cases(self, run_id: int, case_ids: list[str]) -> None:
         with self._lock, self._conn() as db:
             db.executemany("DELETE FROM test_cases WHERE run_id=? AND id=?", [(run_id, c) for c in case_ids])
             db.executemany("DELETE FROM results WHERE run_id=? AND test_case_id=?", [(run_id, c) for c in case_ids])
+            _bump(db, run_id)
 
     def get_test_cases(self, run_id: int) -> list[TestCase]:
         with self._conn() as db:
@@ -128,6 +141,7 @@ class Store:
             db.execute("DELETE FROM results WHERE run_id=?", (run_id,))
             db.executemany("INSERT INTO results (run_id, test_case_id, data) VALUES (?, ?, ?)",
                            [(run_id, r.test_case_id, r.model_dump_json()) for r in results])
+            _bump(db, run_id)
 
     def get_results(self, run_id: int) -> list[TestResult]:
         with self._conn() as db:

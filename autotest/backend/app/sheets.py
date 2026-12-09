@@ -114,7 +114,7 @@ def export_workbook(cases, results=None) -> bytes:
     as in the team's sheets), priority (P = mandatory); then AutoTest's own columns."""
     outcome = {r.test_case_id: r for r in (results or [])}
     header = ["Test Scenarios", "Screen Name", "Priority", "Category", "Steps", "Expected result",
-              "Evidence (what AutoTest saw)", "Review", "Result", "AutoTest ID"]
+              "Evidence (what AutoTest saw)", "Review", "Result", "Automation", "AutoTest ID"]
     rows: list[list] = [header]
     groups: dict[str, list] = {}
     for c in cases:
@@ -124,8 +124,9 @@ def export_workbook(cases, results=None) -> bytes:
             r = outcome.get(c.id)
             rows.append([c.title, screen if i == 0 else "", c.priority or "", c.category,
                          "\n".join(_step_text(s) for s in c.steps), c.expected_result, c.evidence,
-                         getattr(c.status, "value", c.status), r.outcome if r else "", c.id])
-    return write_xlsx([("Test cases", rows, [60, 22, 9, 16, 50, 45, 50, 11, 11, 11])])
+                         getattr(c.status, "value", c.status), r.outcome if r else "",
+                         f"Manual: {c.manual_reason}" if c.automation == "manual" else "Automated", c.id])
+    return write_xlsx([("Test cases", rows, [60, 22, 9, 16, 50, 45, 50, 11, 11, 40, 11])])
 
 
 def _step_text(step) -> str:
@@ -272,7 +273,9 @@ class Score:
     def summary(self) -> dict:
         p_total = sum(1 for s in self.matched + [(m, None, 0) for m in self.missed] if s[0].priority == "P")
         p_matched = sum(1 for s, _, _ in self.matched if s.priority == "P")
+        manual = sum(1 for _, c, _ in self.matched if getattr(c, "automation", "automated") == "manual")
         return {"scenarios": self.total, "likely_matched": len(self.matched), "missed": len(self.missed),
+                "likely_matched_automated": len(self.matched) - manual, "likely_matched_manual": manual,
                 "autotest_extra": len(self.extra),
                 "coverage_pct": round(100 * len(self.matched) / self.total, 1) if self.total else 0.0,
                 "mandatory_scenarios": p_total, "mandatory_likely_matched": p_matched,
@@ -325,6 +328,8 @@ def score_workbook(result: Score) -> bytes:
     summary_rows = [["Measure", "Value"],
                     ["Scenarios in the official sheet", s["scenarios"]],
                     ["Likely found by AutoTest", f'{s["likely_matched"]} ({s["coverage_pct"]}%)'],
+                    ["  of which automated (AutoTest can run them)", s["likely_matched_automated"]],
+                    ["  of which manual only (listed, never run by AutoTest)", s["likely_matched_manual"]],
                     ["Not found", s["missed"]],
                     ["Mandatory (P) scenarios likely found", f'{s["mandatory_likely_matched"]} of {s["mandatory_scenarios"]}'],
                     ["AutoTest cases not in the sheet", s["autotest_extra"]],
@@ -332,11 +337,14 @@ def score_workbook(result: Score) -> bytes:
                                            "feature words (all of them if it has fewer; 'valid', 'add', 'name' and the "
                                            "like do not count), appear in one AutoTest case. Each match is likely, not "
                                            "certain: confirm by hand."]]
-    matched = [["Row", "Official scenario", "Screen Name", "Priority", "AutoTest case", "AutoTest ID", "Word overlap"]]
-    matched += [[sc.row, sc.text, sc.screen, sc.priority, c.title, c.id, sim] for sc, c, sim in result.matched]
+    matched = [["Row", "Official scenario", "Screen Name", "Priority", "AutoTest case", "AutoTest ID", "Word overlap",
+                "Automation"]]
+    matched += [[sc.row, sc.text, sc.screen, sc.priority, c.title, c.id, sim,
+                 "Manual" if getattr(c, "automation", "automated") == "manual" else "Automated"]
+                for sc, c, sim in result.matched]
     missed = [["Row", "Official scenario", "Screen Name", "Priority"]]
     missed += [[sc.row, sc.text, sc.screen, sc.priority] for sc in result.missed]
     extra = [["AutoTest ID", "AutoTest case", "Screen Name", "Category"]]
     extra += [[c.id, c.title, c.functionality, c.category] for c in result.extra]
-    return write_xlsx([("Summary", summary_rows, [40, 90]), ("Likely found", matched, [7, 60, 20, 9, 60, 11, 12]),
+    return write_xlsx([("Summary", summary_rows, [40, 90]), ("Likely found", matched, [7, 60, 20, 9, 60, 11, 12, 11]),
                        ("Not found", missed, [7, 80, 20, 9]), ("Extra in AutoTest", extra, [11, 70, 22, 16])])

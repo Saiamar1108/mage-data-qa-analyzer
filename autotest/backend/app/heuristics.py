@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
+from . import samples
 from .models import Element, Screen, TestCaseDraft, TestStep
 from .steps import template_sibling
 
@@ -565,7 +566,9 @@ def effect_cases(screens: list[Screen]) -> list[tuple[str, TestCaseDraft]]:
     out: list[tuple[str, TestCaseDraft]] = []
     for st in screens:
         parent = by_id.get(st.parent_id or "")
-        if st.kind != "state" or len(st.entry) != 1 or parent is None or parent.kind != "page" or st.setup:
+        if st.kind != "state" or len(st.entry) != 1 or parent is None or st.setup:
+            continue
+        if parent.kind == "state" and not _chain_ok(parent, by_id):
             continue
         if not (st.appeared or st.disappeared or st.value_changes or st.order):
             continue
@@ -579,13 +582,37 @@ def effect_cases(screens: list[Screen]) -> list[tuple[str, TestCaseDraft]]:
         elif action == "press":
             act = [TestStep(action="press", element_id=el.id, value=value)]
             what = f"pressing {value} on '{el.label}'"
+        elif action == "drag":
+            target = next((e for e in parent.elements if e.id == value), None)
+            if target is None:
+                continue
+            act = [TestStep(action="drag", element_id=el.id, other=target.id)]
+            what = f"dragging '{el.label}' onto '{target.label}'"
+            value = None  # the target is an element, not test data
+        elif action == "upload":
+            act = [TestStep(action="upload", element_id=el.id, value=value)]
+            what = f"choosing the file {value} in '{el.label}'" + \
+                (" (a type the field does not accept)" if value == samples.WRONG_TYPE else "")
         elif action == "fill":
             act = [TestStep(action="fill", element_id=el.id, value=value or ""),
                    TestStep(action="blur", element_id=el.id)]
             what = f"leaving '{el.label}' empty" if not value else f"entering '{value}' in '{el.label}'"
+        elif st.fills:  # a step of a multi-step form, filled with harmless values, then "Next"
+            filled = [next((e for e in parent.elements if e.id == fid), None) for fid in st.fills]
+            if None in filled:
+                continue
+            act = [TestStep(action="check", element_id=f.id) if f.kind == "checkbox" else
+                   TestStep(action="select" if f.kind == "select" else "fill", element_id=f.id, value=v)
+                   for f, v in zip(filled, st.fills.values())]
+            act.append(TestStep(action="click", element_id=el.id))
+            names = ", ".join(f"'{f.label}'" for f in filled[:3]) + (" ..." if len(filled) > 3 else "")
+            what = f"filling {names} and clicking '{el.label}'"
+            value = None
         else:
             act = [TestStep(action="click", element_id=el.id)]
             what = f"{'ticking' if el.kind in ('checkbox', 'radio') else 'clicking'} '{el.label}'"
+        if parent.kind == "state":  # reached by repeating the actions that showed the parent first
+            what = f"{what} (after {_chain_text(parent, by_id)})"
         checks: list[TestStep] = [TestStep(action="expect_text", value=t) for t in st.appeared[:2]]
         checks += [TestStep(action="expect_no_text", value=t) for t in st.disappeared[:1]]
         for eid, v in list(st.value_changes.items())[:1]:
@@ -595,10 +622,13 @@ def effect_cases(screens: list[Screen]) -> list[tuple[str, TestCaseDraft]]:
         checks += [TestStep(action="expect_order", value=a, other=b) for a, b in st.order[:1]]
         if not checks:
             continue
-        if action == "fill":
+        if action == "upload":
+            category = "invalid_input" if value == samples.WRONG_TYPE else "functional"
+            func = functionality_for(parent)
+        elif action == "fill":
             category = "empty_input" if not value else "invalid_input"
             func = functionality_for(parent)
-        elif el.kind in _FILTER_KINDS:
+        elif el.kind in _FILTER_KINDS and not st.fills:
             category, func = "functional", "Filter & sort"
         else:
             category, func = "state_transition", functionality_for(parent)
@@ -617,6 +647,31 @@ def effect_cases(screens: list[Screen]) -> list[tuple[str, TestCaseDraft]]:
         )))
     out += _toggle_cases(screens, by_id)
     return out
+
+
+def _chain_ok(state: Screen, by_id: dict[str, Screen]) -> bool:
+    """Every state from the page to `state` was reached by a control of its own parent (not a collapse/expand
+    replay), so a test can repeat the same actions to get there."""
+    s = state
+    while s.kind == "state":
+        parent = by_id.get(s.parent_id or "")
+        if parent is None or len(s.entry) != 1 or s.setup \
+                or not any(e.id == s.entry[0] for e in parent.elements):
+            return False
+        s = parent
+    return True
+
+
+def _chain_text(state: Screen, by_id: dict[str, Screen]) -> str:
+    parts = []
+    s = state
+    while s.kind == "state":
+        verb = "filling the form and clicking" if s.fills else {
+            "select": "choosing", "fill": "entering a value in", "press": "pressing a key on",
+            "upload": "choosing a file in", "drag": "dragging"}.get(s.trigger_action, "clicking")
+        parts.append(f"{verb} '{s.trigger_label}'")
+        s = by_id[s.parent_id]
+    return " then ".join(reversed(parts))
 
 
 def _toggle_cases(screens: list[Screen], by_id: dict[str, Screen]) -> list[tuple[str, TestCaseDraft]]:

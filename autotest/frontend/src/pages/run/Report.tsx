@@ -40,6 +40,7 @@ export function Report({ run, onCases }: { run: RunDetail; onCases: () => void }
     ['Blocked', legacy ? '—' : c.blocked, legacy ? NOT_RECORDED : 'Not verified: a safety rule stopped the action, so its checks never ran.'],
     ['Skipped', c.skipped, 'Not attempted, for example a missing credential.'],
     ['Not run', notRun, 'Approved but no result in this execution.'],
+    ...(s.manual?.approved ? [['Manual (not automated)', s.manual.approved, 'Approved for a tester. AutoTest saw the control but never uses it (jobs, payment, existing data...), so these are not results.'] as [string, number, string]] : []),
   ]
   const executions = s.stability?.executions ?? 0
   const levels = (Object.entries(s.verification_levels ?? {}) as [Level, { tests: number; passed: number }][]).filter(([, v]) => v.tests > 0)

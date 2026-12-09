@@ -53,6 +53,18 @@ verified. Anything not verified here is labelled as such.
 | 7d | Saved credentials and automatic sign-in | Done (phase 1 of the credentials plan) |
 | 7e | Forms that need connection details | Done (phase 2 of the credentials plan) |
 | 7f | Test-environment mode: add, edit, delete own records | Done (phase 3 of the credentials plan; see limits) |
+| 7g | Server hardening: internal network only, secrets masked in evidence | Done (phase 4 of the credentials plan; see limits) |
+| 7h | Manual cases: what AutoTest saw but will not do | Done (step A of the listing/execution plan) |
+| 7i | Test-environment mode: invalid saves and possible defects | Done (step B of the listing/execution plan; see limits) |
+| 7j | Test-environment mode: create variants and the record's details page | Done (step C of the listing/execution plan; see limits) |
+| 7k | Performance: parallel execution, early stop on blocked writes, fewer page loads, conditional GET | Done (measured on the demo; see limits) |
+| 7l | Exploration speed: overlapping waits, control probes side by side | Done (measured on the demo; see limits) |
+| 8a | Coverage limits made visible ("Not explored"), numbered controls no longer dropped | Done |
+| 8b | Code and process: shutdown race fixed, explorer.py split, timing test made robust | Done (suite time unchanged; see limits) |
+| 8c | More controls: shadow DOM, ARIA widgets, same-origin iframes, uploads, date formats, drag to reorder | Done (synthetic page; see limits) |
+| 8d | Read-only infrastructure checks and backend API health seen while exploring | Done |
+| 8e | Multi-step workflows: states of states and fill-then-Next (options 1 and 2) | Done (synthetic page; option 3 not built) |
+| 8f | Sign in again with the saved credential when a session expires mid-run | Done |
 | 8 | Automated testing | See below |
 | 9 | Deployment readiness | See below |
 
@@ -475,7 +487,7 @@ for many kinds of connection details (databases, repositories and others). The p
 | 1 | Encrypted credential store; automatic sign-in with a saved login | Done |
 | 2 | Recognise any form that needs connection details; ask on the run page; reuse saved profiles | Done (asks after exploration, see below) |
 | 3 | Test-environment write mode, chosen per run: create, edit, delete with checks; only AutoTest's own records | Done (existing-data opt-in not built) |
-| 4 | Server hardening: internal network only, secrets masked in screenshots and traces | Not built |
+| 4 | Server hardening: internal network only, secrets masked in screenshots, page HTML and logs | Done (traces: none kept when a secret was typed) |
 
 **Decisions in phase 1**
 - Generic fields, not a fixed "database" form: the application asks for many kinds of connection.
@@ -578,3 +590,522 @@ confirmation.
 **Not verified:** any real company application. Single-page apps that keep record ids only in memory, inline
 (non-form) editors, and non-semantic confirmation modals are expected to show up as "not observed" or
 "blocked", not as passes; that has not been tried on a real site.
+
+
+## Phase 7g — Server hardening (phase 4 of the credentials plan)
+
+**Why.** AutoTest is going onto a company server. It has no sign-in (user decision), it holds encrypted
+credentials, and in test-environment mode it changes data, so the network is its only access control.
+
+**Internal network only** (`app/netaccess.py`)
+- Every request's client address must fall inside `AUTOTEST_ALLOWED_CLIENTS` (default: this machine only).
+  This is checked before the existing Host allowlist and cross-site Origin check.
+- Only private, loopback and link-local ranges are accepted. A public range or `0.0.0.0/0` stops the server
+  at start-up with the reason, so a configuration typo cannot open it to the internet. `100.64.0.0/10`
+  (carrier-grade NAT, used by some VPNs) is treated as public; it can be added if needed.
+- Behind a reverse proxy, `X-Forwarded-For` is believed only when the direct peer is listed in
+  `AUTOTEST_TRUSTED_PROXIES`. The right-most hop that is not a trusted proxy is the client, so a forged first
+  hop does not help. A malformed hop or an unknown peer is refused.
+- The audit log now records the real client address (the forwarded one, when it comes through a trusted proxy).
+- The API serves the built dashboard (`frontend/dist`) on its own port, so one check covers both. The Vite dev
+  server proxies every request as `127.0.0.1`, so it is for one machine only and must not be exposed.
+
+**Secrets masked in evidence** (`app/masking.py`, copied verbatim into each suite as `autotest_masking.py`)
+- Screenshots (generated tests and exploration) paint over password fields, fields whose name, label,
+  placeholder or autocomplete looks sensitive, fields holding a value the test typed with `secret()`, and the
+  element whose text shows such a value. The page under test is not changed.
+- A failed test's saved HTML is taken from a copy of the page with those fields emptied and those texts
+  replaced; then typed secret values are replaced (raw, URL-encoded, JSON-escaped). This matters for
+  React-style apps, which copy typed values into the `value` attribute.
+- The test log, the results file, pytest output, messages and every text file in the run folder (including
+  JUnit XML, which carries pytest's failure text) are scrubbed of every value read with `secret()` and every
+  saved credential value.
+
+**Trade-off: every saved value is hidden, not only passwords.** Saved connection details reach a test only
+through `secret()`, so host, port, database and user name are painted over too. That is the safe default for a
+company's internal addresses, but the screenshot then does not show the value that caused a failure; the
+failure message names the field instead (run #22: "Port" failed its range check, value hidden).
+
+**Trade-off: traces.** A Playwright trace records typed values in action parameters, DOM snapshots, network
+bodies and screencast images. Text can be scrubbed, but images cannot, and encodings such as base64
+(HTTP Basic auth headers) would be missed. So a test that typed a secret still keeps **no trace**, as before;
+its masked screenshot and scrubbed HTML remain for diagnosis. Tests that typed no secret keep their trace.
+
+**Verified:** `tests/test_m22_server.py` (28 tests): public and invalid ranges refused; internal ranges
+accepted; `X-Forwarded-For` believed only from a trusted proxy and a forged hop ignored; the API refuses
+outside addresses (reads and writes, even with a forged header); the server refuses to start with
+`0.0.0.0/0`; the API serves the built dashboard. In a real browser the screenshot pixels over the typed secret,
+the password, the token field and the echoed value are the mask colour while an ordinary field stays visible,
+and the saved HTML holds none of the values. A generated test that types a secret into an ordinary field and
+fails keeps a screenshot and HTML, no trace, and no file of the run contains the value. With masking switched
+off these tests fail. In the app: the dashboard was served by the API on port 8000; run #22 linked saved
+database details (port 99999) to the DemoShop connection form, the case failed on the Port check, its screenshot
+shows all six fields painted over, and no file of the run contains the password, host or user name.
+
+**Not built / not verified**
+- Not deployed on the company server; TLS is left to the company's reverse proxy.
+- No masking of secrets shown in canvas, images or closed shadow roots, or encoded other than raw,
+  URL-encoded or JSON-escaped. Values shorter than 3 characters are not matched.
+- Screenshots taken by exploration mask sensitive-looking fields only (exploration types no saved values).
+- The key file can be replaced by `AUTOTEST_SESSION_KEY`; a company secret manager is not integrated.
+
+
+## Phase 7h — Manual cases (step A of the listing and execution plan)
+
+**Why.** The QA team's sheet has 743 scenarios; about 80 start jobs and many more save or delete data. AutoTest
+must never do some of these, so it never listed them, and a comparison could not show that it had seen them.
+
+**What it does** (`app/manual.py`). After generation, every control exploration saw and AutoTest will not use
+becomes a case with `automation="manual"` and a reason:
+- payment or checkout;
+- closing or cancelling an account;
+- logout;
+- deleting existing data;
+- changing an existing record (a form posting to `/…/7/update` or similar);
+- starting a job (label or form path: run, start, sync, import, mask…);
+- saving data that no automated case covers (in read-only mode: every save).
+
+Its steps are the screen, the fields of the control's form, and the control. Its expected result says the
+outcome was not observed. Repeated row controls (a Delete in every row) have no unique locator, so exploration
+used to drop them entirely; they are now kept on the screen (`Screen.unlocated`), only for this listing, and are
+never used by an automated test.
+
+**Honesty rules, enforced in code**
+- Never executed: the pipeline leaves manual cases out of script generation and execution (code generation also
+  refuses them), and a run with only manual cases approved is refused with the reason.
+- Never counted: no result, so no pass, fail, blocked or "not run". The report, run page, Excel export and sheet
+  comparison show them separately; the comparison splits matches into automated and manual only.
+- Not a hiding place: `automation` is not editable, and a manual case must end on a control AutoTest refuses or
+  does not cover; an edit pointing it at an ordinary control is rejected.
+- Not padding: one case per control, not per page or per row, and nothing an automated case already covers.
+
+**Verified:** `tests/test_m23_manual.py` (18 tests): classification of every kind and of safe controls;
+logout listed once across pages and Delete once across rows; covered controls not listed (by an automated
+click or a test-environment case); a manual case pointed at a safe control or given typed data is rejected;
+code generation refuses manual cases; the sheet comparison separates manual matches; end to end on the DemoShop
+Projects page through the API: four manual cases (logout, Add project, the job, Delete), automation not editable,
+a manual-only approval refused, execution produces results only for automated cases, report and export mark
+manual cases, and the demo server's data and job counter are unchanged. Frontend: the badge, the reason, the run
+button counting only automated cases. In the app, run #23 (read-only, Projects page): 18 cases, of which 4
+manual; 14 executed, 14 passed; report shows "Manual (not automated) 4" and "Not run 0"; seeded projects and the
+job counter unchanged.
+
+**Not verified / limits**
+- Classification is by label and form path. A job button named like an ordinary save ("Go") with no job word
+  in its path is listed as a save, still manual, with a less exact reason.
+- A control inside a modal opened by a click is listed only if exploration opened that modal.
+- Not tried on the company application, so the number of manual cases it adds there is unknown.
+
+## Phase 7i — Invalid saves (step B of the listing and execution plan)
+
+**Why.** Most of the QA team's negative scenarios are about what a form refuses: duplicates, lengths, formats.
+Only the browser's own checks (required, maxlength, type=email) were covered; anything the server validates
+was not.
+
+**What it does** (`app/lifecycle.py`, `_variants` / `_validation`). Only on an add form where deleting
+AutoTest's own record was observed (so anything accidentally created can be removed), it tries up to 8 saves:
+a second record with the same name; a name or field that is too long (only when it has no maxlength); special
+characters only; an optional field left empty; a wrong e-mail/URL/phone value in a `type=text` field whose label
+asks for one. It never blanks the name or makes it symbols only: such a record would not carry the
+`autotest-` marker and could not be told from existing data. Each save is classified:
+- `rejected`: no record added and a new message worded like validation appeared -> a test case
+  (`lifecycle` step `reject:vN`) that saves the same data, expects that message, and checks the list (for a
+  duplicate: the first record is still shown the same number of times). A message containing the record's name
+  is stored as a template and checked with the name of the test's own run.
+- `accepted`: the record is deleted at once (up to three deletes, for a duplicate). For a wrong format or a
+  duplicate name, `manual.defects` lists a manual **possible defect** case (reason "possible_defect"): never
+  executed, never counted, expected result "Not decided by AutoTest".
+- `browser` (the browser's validation stopped it) and `unclear` (nothing added, no message): no case.
+
+Also: the generated `clean_up` deletes repeatedly while its record is shown (an accepted duplicate leaves two),
+and reports one result per name; duplicate detection now treats lifecycle stages as different intents (before,
+every `reject:vN` case looked like the same case).
+
+**Fixture.** The demo Projects form now validates on the server: duplicate names, a description over 500
+characters, and a new optional "Contact e-mail" text field. `DEMO_LAX_VALIDATION=1` accepts duplicate names, as a
+buggy application would.
+
+**Verified:** `tests/test_m24_invalid_saves.py` (10 tests): which variants are tried (never on the name's
+emptiness, never where the browser already checks); message templating and skipping echoed data; on the strict
+server: the duplicate, the long description and the bad e-mail are refused with the server's messages, the
+seeded projects and the job counter are unchanged, only refusals with a message become cases, tampered cases
+(an accepted variant, an unknown one, extra stages) are rejected, the generated tests pass and clean up, and they
+are blocked outside test-environment mode; on the lax server: the accepted duplicate becomes one manual
+"possible defect" case (not run, not counted, code generation refuses it), both records are removed, and the
+strict server's duplicate test fails there and still leaves nothing behind. `test_m21` (lifecycle) still passes.
+Frontend: the step text of an invalid save. In the app, run #24 (test environment, rule-based, Projects page):
+8 invalid saves tried; 5 refused with a message became cases (duplicate name, long description, bad, symbols-only
+and long contact e-mail); 3 accepted (empty or symbols in optional fields) were removed and not reported; 20
+cases, 2 manual; 18 executed, 18 passed; seeded projects and the job counter unchanged.
+
+**Not verified / limits**
+- A message is recognised by validation words (required, invalid, must, already, not a valid…) in a line of text
+  that was not on the page before. A message shown only as a toast that disappears within about a second, only
+  in an `aria-describedby` tooltip, or in other languages is missed (outcome `unclear`, no case).
+- "Accepted" means the list showed one more record with the name. An application that saves the record but does
+  not list it (e.g. pending approval) would look like `unclear`, and AutoTest cannot remove a record it cannot
+  see; the run's warnings name each such save and its `autotest-…` name so a person can check.
+- Formats are only guessed from labels in English (e-mail, URL/website/link, phone/mobile/tel).
+- Up to 8 variants per form; each takes several page loads (about 25 s on the demo page).
+- Not tried on the company application.
+
+## Phase 7j — Create variants and details pages (step C of the listing and execution plan)
+
+**Why.** About 215 of the QA team's scenarios create records with different data: optional fields, each value of
+a dropdown, flags on and off, then checking the record. AutoTest only added a record with its required fields.
+
+**What it does** (`app/lifecycle.py`, `_open_details`, `_create_variants`, `_creations`). On a form where adding
+and deleting AutoTest's own record was observed:
+- **Details page:** after the rename, it clicks the link in the record's own row whose text is the record's name
+  (or View/Details/Open/Show), and keeps it only if the page shows the current name and not the old one.
+- **Variants** (up to 8, each a new `autotest-…` record deleted straight after): every optional text field filled
+  (format-aware values on fields whose label asks for an e-mail, URL or phone number; never password or sensitive
+  fields); each option of each dropdown (up to 4; a required dropdown skips the option the ordinary add already
+  uses); each checkbox ticked and not ticked.
+- **What a variant checks** is only what was seen: a value it saved that its row (`row_shows`) or its page
+  (`details_shows`) displayed, and for a checkbox the text that appears with one state and nowhere in the other
+  record's row/page (`*_hides` for the reverse). Text a random `autotest-` name could contain (hex-only, "-") or
+  shorter than 2 characters is never used, and the comparison ignores case, as `expect_text` does.
+- A variant with nothing to check gets no case (it would repeat the add case); the validator rejects one.
+
+**Generated tests:** `create:cN` fills the form with the variant's values (`.check()`/`.uncheck()`,
+`select_option`), checks the record is listed, then `expect_in_row` / `expect_not_in_row` (new helpers that find
+the row by AutoTest's own name and its Delete control); `details` opens the row link and checks the name (and,
+after a variant, its page checks); every case still ends by deleting the record, with `clean_up` in `finally`.
+Allowed stage sequences: `create (edit) (details) delete`, `create:cN (details) delete`, `reject:vN`.
+
+**Fixture.** The demo Projects form gained an optional Status dropdown (Active/Paused/Archived) and a Billable
+checkbox; the list shows them; each name links to `/admin/projects/<id>`. `DEMO_BROKEN_PROJECT_STATUS=1` stores
+every project as Active.
+
+**Verified:** `tests/test_m25_create_variants.py` (7 tests): which variants are built (no sensitive fields,
+format-aware values, required dropdowns, the cap); contrast tokens (never "-" or hex); on the demo, every variant
+listed and removed, the row/page checks as expected, seeds and job counter unchanged; one case per variant with a
+check plus the details case; tampered sequences rejected (unknown variant, no delete, rename after a variant,
+details before edit or never observed, a variant without checks); the generated tests pass and clean up; against
+the broken-status server the Paused and Archived cases fail, Active passes, and nothing is left behind. The full
+backend suite (302) passes. Frontend: the step text of a create variant and of the details page. In the app,
+run #25 (test environment, rule-based, Projects page): 6 create variants observed and the details page found;
+27 cases (7 new: details page, optional fields, three statuses, Billable ticked and not ticked), 2 manual; 25
+executed, 25 passed; seeded projects and the job counter unchanged.
+
+**Not verified / limits**
+- Radio buttons, file uploads, date pickers built from custom widgets and multi-selects are not varied.
+- Dropdowns are checked by the option's label; an application that shows a different text (a code, an icon) gets
+  no check for that option, so no case.
+- A record's page is found only through a link in its row; pages opened by clicking the row itself, or only
+  through a menu, are not found.
+- Combinations of variants (two optional values with a given status) are not tried.
+- Not tried on the company application.
+
+## Phase 7k — Performance (execution, discovery, API)
+
+**Measured first** (demo site, test-environment mode, rule-based, start page plus the Projects admin; the same run
+before and after: 15 screens, 72 cases, 68 executed):
+
+| Stage | Before | After |
+|---|---|---|
+| Explore (including create/edit/delete discovery) | 93 s (discovery 76 s) | 77 s (discovery 61 s) |
+| Execute 68 tests | 126 s | 75 s |
+| Whole run | 219 s | 153 s |
+| `GET /api/runs/{id}`, 750 cases, unchanged | 260 ms, 2.4 MB every 1.5 s | 2 ms, 304, empty body |
+| Approve 750 cases | 240 ms (750 commits) | 32 ms (one transaction) |
+
+Outcomes were compared case by case: identical (63 passed, 1 failed, 4 blocked), and the seeded projects and job
+counter were unchanged after both runs. Tracing was measured too: about 0.04 s per test, so it stays on.
+
+**What changed**
+- **Parallel read-only tests** (`executor.plan_processes`, `_run_attempt`). Each attempt splits its read-only tests
+  round-robin over up to `AUTOTEST_EXEC_WORKERS` pytest processes (default: CPU cores, at most 4; at least 4 tests
+  per process, because a process and its browser take about a second to start). Each process has its own egress
+  proxy and its own JUnit, results and egress files (`-wN`), so a refused connection is still attributed only to
+  tests of that process. Tests that change data (`requires_writes` or lifecycle) run after all read-only tests, in
+  one process (`-writes`), so no test ever sees another test's record half-made. All processes share one deadline;
+  tests that never started are reported "Not run", never passed. Cancelling stops every process group. With one
+  process, file names are as before. `environment.json` adds up the browser launches of all processes.
+- **Early stop on a blocked write** (generated `settle`). The guard records every first-party write it refused;
+  the next `settle` (or `goto`) ends the test as `AUTOTEST_BLOCKED[write_blocked]`. Such a test was already
+  reported BLOCKED whatever it asserted; now it does not wait about 5 s for a value that cannot change. The stop
+  happens once per test and never inside `clean_up`, so a test's own records are still removed.
+- **Fewer page loads in discovery** (`lifecycle._remove_own`, `_delete_own(loaded=…)`). Deleting a record loaded
+  the list four times; it now loads it once to find the row and once to prove the record is gone. The details step
+  no longer reloads a list that is already shown. Page loads during discovery: 81 → 52; the same 6 create variants
+  and 8 invalid saves were tried.
+- **Conditional GET for the run page.** Migration 6 adds `runs.version`; every change to a run, its screens, cases,
+  results or connection forms raises it in the same transaction. `GET /api/runs/{id}` sends a weak ETag of the
+  version and the job state with `Cache-Control: no-cache`, and answers 304 when the browser already has it. The
+  dashboard needed no change: the browser revalidates by itself.
+- **Bulk status** writes all chosen cases in one transaction (`Store.upsert_test_cases`).
+
+**Verified:** `tests/test_m26_performance.py` (12 tests): process planning (writes kept apart, every test once, no
+process for a handful of tests); read-only tests really run in 3 processes and both write tests after the last of
+them, one at a time; retries and failures reported per test across processes; the shared time limit marks unstarted
+write tests "Not run"; cancel stops every process; browser launches added up; on the demo, a blocked "Add to cart"
+ends BLOCKED in under 4 s with the guard's reason; a 12-case generated suite has the same outcomes with 1 and 3
+processes; 304 for an unchanged run and a new copy after each kind of change; 300 of 750 cases approved in one
+write. Full backend suite: 314 passed.
+
+**Not verified / limits**
+- Not measured on the company application. Its pages are probably slower than the demo's, so the time each test
+  waits for the network to go quiet matters even more there; the gain from parallel processes should hold, but the
+  numbers above are the demo's.
+- Four parallel browsers share one saved sign-in. An application that allows one active session per user could
+  sign the others out; set `AUTOTEST_EXEC_WORKERS=1` for such an application.
+- Tests that change data still run one at a time (about 61 s of the 75 s here). Running them in parallel would be
+  faster, but two tests creating records at once on a shared test server could push each other's record off the
+  first page of a list or meet the server's own concurrency bugs, and a failure would then not say which.
+- Each page load still waits for the network to be quiet for 0.5 s, and discovery still pauses 0.3 s after each
+  settle. Both keep results reliable and were left as they are.
+- The backend test suite takes about 17 minutes; it was not made faster.
+
+## Phase 7l — Exploration speed
+
+**Measured first** (DemoShop, rule-based; browser calls timed one by one, because cProfile cannot see time spent
+waiting on the browser). Full coverage spent most of its time in fixed quiet windows, run one after the other:
+each page load waited for the API requests to stop (0.6 s) and *then* for the page to stop changing (0.5 s); each
+control probe did the same (0.4 s + 0.4 s) and sampled the visible text twice, 0.6 s apart, before and after the
+action. Probes ran one at a time.
+
+| Run (DemoShop) | Before | Overlapping waits | + probes side by side |
+|---|---|---|---|
+| Full coverage, 22 screens (18 pages, 4 states), 69 cases | 185 s | 150 s | 61 s |
+| Create/edit/delete discovery, Projects page (6 create variants, 8 invalid saves) | 61 s (76 s before 7k) | 50 s | 50 s (not batched) |
+
+Results were compared, not assumed: the full-coverage runs found the same screens with the **same ids,
+fingerprints** (which include the texts that appeared or disappeared), the same 69 case titles and the same
+warnings; discovery tried the same variants with the same outcomes (`test_m21`, `test_m24`, `test_m25`).
+
+**What changed**
+- **Overlapping waits** (`explorer.wait_quiet`, `NetTracker`). "API requests idle for N ms" and "page unchanged for
+  M ms" are now checked at the same moment instead of one after the other, so a quiet page is recognised after the
+  longer window, not after their sum. Neither condition is latched (a late response that renders something
+  restarts the wait) and each keeps its own upper limit, so no wait can be longer than before. The page
+  observer is per document and is restarted when a navigation replaces the document.
+- **Discovery settle** (`lifecycle._settle`). Before: Playwright's `networkidle`, then a fixed 0.3 s. Now: no
+  request for 0.5 s *and* no change at all to the page (text included) for 0.3 s, at the same moment. This is
+  also stricter in one case: `networkidle` returned at once after a click that did not load a new document, so a
+  fetch the click started was not waited for; the request tracker waits for it. Deleting a record no longer
+  pauses 0.4 s after a browser confirm() was already answered; an in-page confirmation box is waited for only
+  until it appears (at most 0.4 s, as before).
+- **Probes side by side** (`explorer.run_probe_batch`, `next_probe_batch`, `merge_probe`; full coverage only).
+  Up to `AUTOTEST_EXPLORE_WORKERS` probes (default: CPU cores, at most 4) are loaded at once, each in a fresh
+  browser context of its own, with its own request tracker and its own list of writes the guard refused, so a
+  probe that tries to write is never confused with its neighbour. Loading, settling, the 0.6 s text samples and
+  the wait after the action overlap (`wait_quiet_many`); every page still has to meet every wait on its own. The
+  results are then taken **in the original order**, so state ids, duplicate checks, the screen budget and links a
+  menu revealed are decided exactly as one probe after another. All in one thread and one browser: no extra
+  processes, the same egress proxy.
+- Standard coverage still tries its few triggers one at a time on one page (unchanged), and discovery of
+  create/edit/delete is not batched: its steps depend on each other and on the shared test server.
+
+**Verified:** `tests/test_m26_performance.py` (2 new tests): a full-coverage exploration of DemoShop finds the same
+screens, ids, fingerprints and appeared/disappeared texts with 1 and 4 probe contexts, and is faster with 4; on a
+page with three harmless buttons and one neutral-looking button that POSTs, probed side by side, only the posting
+button is marked as a write and the three others still produce their states. Full backend suite: 316 passed.
+
+One earlier suite run stopped on `test_m14_jobs.py::test_worker_shutdown_cancels_unfinished_jobs_after_the_grace_period`
+(the run's error was read before the stopped worker had written it). It passed 5 times out of 5 on its own and
+in the full run above; it looks like a timing race in that test, not in exploration, but it was not fixed.
+
+**Not verified / limits**
+- Measured on DemoShop only. On a slower application the overlapping windows and the shared text pauses should
+  save more per probe, but four probe pages load at once against the target, which a fragile test server may not
+  like: `AUTOTEST_EXPLORE_WORKERS=1` restores one at a time.
+- Page visits (as opposed to probes) are still one at a time, and each still waits for the network to be quiet.
+- A batch is finished before its results are applied: when the screen budget runs out in the middle of a batch,
+  the rest of that batch was loaded for nothing (at most `workers - 1` probes).
+- The text pauses (0.6 s) and quiet windows themselves were not shortened: they decide which text is trusted.
+
+
+## Phase 8a — What exploring did not cover
+
+**Problem.** When the screen limit or the time limit was reached, pages still waiting in the queue got no tests
+and the report did not mention them (only a time-limit warning existed). Links one level deeper than the depth
+limit, controls past the per-page limits, further pages of a template, and links skipped for safety were counted
+at best, never listed.
+
+**What changed**
+- `explore(..., gaps={})` fills a record of everything left out, by cause, each with an exact total and up to 50
+  examples: pages found but never opened, search and filter results never opened, pages whose controls were not
+  tried (and how many), links deeper than the depth limit, pages with more controls or elements than the limits,
+  controls with no unique locator, embedded frames from another site, upload fields with no sample, further pages
+  of a template, links not followed for safety, login and off-site redirects, and **why exploring stopped**
+  (`screen_limit`, `time_limit`, `bot_challenge`, or none).
+- Reaching the screen limit now adds a warning, like the time limit already did.
+- The run summary keeps it as `coverage_gaps`; the HTML report has a **Not explored** section and a "Pages found,
+  not explored" card; the Explorer tab shows it above the screens. Older runs say "not recorded".
+- **Found while testing:** links and buttons whose names differ only by a number ("Page 1", "Page 2", "Step 3")
+  were silently dropped. The locator that tolerates a changing counter ("Cart (2)") matched all of them, so none
+  was unique. The exact name is now tried next. On the test site six pages that were never explored now are.
+
+**Verified:** `tests/test_m27_coverage_gaps.py` (6 tests) against a synthetic site: a complete run still lists
+the depth-limited link, the logout link, the template repeats, the element-capped page and the controls without a
+locator; with a 3-screen limit every unopened page is listed and none of them was explored; a zero time limit
+records `time_limit`; the report escapes the listed paths; numbered links get exact locators and their pages are
+explored.
+
+## Phase 8b — Code and process
+
+- **Worker shutdown race (the flaky `test_m14` test was a real bug).** `Worker.stop()` looked at the running jobs
+  before the worker loop had finished its current tick. A job claimed in that tick was registered only afterwards,
+  so it was neither waited for nor cancelled, and kept running after "shutdown". `stop()` now waits for the loop
+  first, then waits for and cancels the jobs. New test
+  `test_shutdown_during_a_claim_still_cancels_the_claimed_job` forces the timing: it fails on the old code and
+  passes on the new (checked by swapping the old file back in).
+- **`explorer.py` split** (1,434 lines): element extraction → `extraction.py`, page-quiet waits → `pagewait.py`,
+  URL keys / templates / global navigation → `sitemap.py`. Every old name is still importable from
+  `app.explorer`. `explorer.py` is about 950 lines; most of it is still the one `explore()` function with its
+  closures. Breaking that up further means turning shared state into a class. It was not done, because the
+  identical-signature tests are the only guard and the gain is readability.
+- `test_read_only_tests_run_in_parallel_and_writes_after_them` compared total wall time (pytest start-up included)
+  with a fixed budget and failed once on a busy machine. It now checks, on the tests' own clock, that the reads
+  overlapped and spanned well under what one-after-another takes.
+- **Not done:** the suite still takes about 15–20 minutes. Most of the time is real browser work (crawls and
+  generated suites against DemoShop). Running it in parallel would need `pytest-xdist`, a new dependency, and the
+  tests' shared servers and ports reviewed. Not done without your go-ahead.
+- **Not done:** committing. The work since commit 7225ca9 is uncommitted until you ask.
+
+## Phase 8c — Controls that were skipped
+
+| Control | Before | Now |
+|---|---|---|
+| Web components (open shadow DOM) | invisible | found; their text is sampled too (Playwright's locators pierce open shadow roots) |
+| ARIA radio / checkbox / switch built from `div`s | dropped (no label, no role locator) | `radio` / `checkbox` elements, located by role and name |
+| Custom dropdown (`role=combobox`, `role=option`) | dropped | clickable; a combobox named only by `aria-label` is located by its visible text |
+| `<iframe>` on the same origin | invisible | controls found with frame-scoped locators (`page.frame_locator(...)`), one level deep |
+| `<iframe>` from another origin | invisible | listed under Not explored, never entered |
+| File upload | skipped | full coverage tries one sample the `accept` list allows and, if it limits types, one it does not; visible reactions (file name shown, "only CSV") become tests |
+| Date fields | type=date only; an invalid sample made Playwright throw | native date/datetime-local/month/week/time get valid values only (the browser refuses others); a text field that states its format (`dd/mm/yyyy`, `MM-DD-YYYY`, `DD-MMM-YYYY`) gets a valid and an impossible date in that format; an unstated format is not guessed |
+| Drag to reorder | skipped | `draggable`, ARIA "sortable", react-beautiful-dnd / hello-pangea and Angular CDK items; one drag per list, kept only if the order visibly changed |
+| Multi-select | treated as single select | `multiple` recorded; one option is chosen (unchanged) |
+
+Sample files (`app/samples.py`): a CSV, a text file, JSON, a 1x1 PNG and an empty one-page PDF, all made by
+AutoTest. They are written next to the generated suite (`samples/`), so a test uploads the same bytes exploring
+used. Selecting a file is client-side; an upload request the page sends at once is a write, and the read-only
+guard refuses it like any other (the control is then marked as writing). New step actions `upload` and `drag`
+are validated like the others (file field and known sample; two draggable items of the same list).
+Lifecycle (test-environment) forms now fill native date/time fields and text fields with a stated date format.
+Calendar headings such as "March 2026" are treated as changing text, so a test never expects this month's name.
+
+**Verified:** `tests/test_m28_controls.py` (18 tests) on one synthetic page with all of the above: each control is
+found with a unique locator; each probe records the effect the page shows (shadow text, radio and switch, combobox
+options, both uploads, valid and impossible dates, the reordered list); the foreign iframe is listed by its real
+host (the egress guard had refused it, so the frame showed Chrome's error page); and **the generated suite of 14
+cases passes** against the same page. Date formats and sample choice have unit tests.
+
+**Not verified / limits**
+- Tested on one synthetic page, not on a real component library (Angular Material, MUI, Ant Design). Those use the
+  same ARIA roles, but that has not been checked.
+- Effects **inside** an iframe are not observed (a page-level text check would not see them), so frame controls
+  get no effect-based tests yet; only one level of frames; closed shadow roots cannot be seen at all.
+- Uploads and drags are tried in full coverage only. Upload types without a sample (`.docx`, `.xlsx`, `.zip`) are
+  listed, not tried. Create forms in test-environment mode do not attach files yet.
+- One drag per list (first item onto the second); drags between lists (kanban) are not tried.
+- A custom combobox is opened, but its revealed options are not themselves probed (states are one action deep).
+
+## Phase 8d — Infrastructure checks
+
+Before exploring, every run checks its target (`app/infra.py`), read-only and inside the egress policy:
+
+| Check | How | A failure means |
+|---|---|---|
+| DNS | resolve the host; classify the addresses | no lookup: wrong name, or VPN / company DNS needed (said so). A private address is noted as "company network or VPN only" |
+| Network policy | the egress guard's own decision | AutoTest itself refuses the address (e.g. a private range not in `AUTOTEST_ALLOWED_PRIVATE_NETS`); nothing is contacted |
+| TCP | connect to the target port only | service down, or firewall / VPN |
+| TLS | chain, host name, days to expiry; system store + certifi + `AUTOTEST_CA_BUNDLE` | expired or wrong-host certificate (fails). An unknown issuer is a **warning**: it may be a company CA the browser trusts and Python does not |
+| HTTP | GET of the start URL | status and time; 5xx fails, 4xx or > 2 s warns |
+| Health endpoints | GET `/health`, `/healthz`, `/actuator/health`, `/api/health`, `/status` | reported only when the answer is JSON or short text (a single-page app answers every path with its HTML shell); components such as `db` are shown **as the application reports them** |
+| Backend APIs | the app's own fetch/XHR calls while exploring, recorded passively | per endpoint (database ids folded out): calls, statuses, median and max time, server errors, slow calls; requests AutoTest's guard aborted are not counted |
+
+A failed DNS, policy, TCP or TLS check stops the run with that explanation instead of a browser error. Results are
+in the summary (`infrastructure`), the report's **Infrastructure** section and the Explorer tab.
+
+**Not checked, and said so in every result:** databases, queues and other internal services (AutoTest never
+connects to them; only what the health endpoint says), and any port or host other than the target's (no port
+scanning).
+
+**Verified:** `tests/test_m29_infra.py` (11 tests, local servers): a healthy target whose actuator reports `db
+DOWN` (503) fails the health check and lists the components; only GET is sent; an SPA shell is not taken for a
+health endpoint; plain-text `ok` counts; a closed port fails TCP and skips the rest; an unresolvable name suggests
+VPN/DNS; a private address outside the allowed ranges is refused by policy in under 2 s without connecting;
+during exploring, a 500, a slow call, a 404 and an id in the path are recorded correctly. TLS was checked by hand
+against public test hosts: a valid certificate (ok), an expired one and a wrong host name (failed), a self-signed
+one (warning, HTTP still checked). That run also caught a bug before it shipped: this Python build has no system
+CA store, so the first version would have failed every HTTPS target; certifi is now loaded too.
+
+## Phase 8e — Multi-step workflows
+
+Today every UI state is **one action** from a freshly loaded page, and tests replay that one action. Wizards (step
+2 after step 1), a menu inside a modal, a dropdown's options, and "fill, then Next" flows are not reached. Options:
+
+1. **States of states (read-only).** Probe the controls a state *revealed* (not the whole page again), replaying
+   the chain from a fresh load each time, up to depth 3, full coverage only. Reaches nested menus, combobox options,
+   tabs inside dialogs, and client-side wizard steps. Cost: more probes (bounded by "revealed controls only" and
+   a per-chain cap); longer replays in tests, so more chances to flake; more cases to review.
+2. **Fill-then-continue (read-only).** On multi-step forms whose "Next" is not a submit, fill required fields with
+   the samples AutoTest already makes, click Next, observe the next step. Needs (1).
+3. **Workflows that write** (create → approve → close) in test-environment mode, on AutoTest's own records only.
+   Builds on the lifecycle code; depends most on each application's rules.
+
+All three change the model: a state's entry becomes a list of (element, action, value) steps instead of one
+trigger. That touches the explorer, case validation, code generation, stored screens (a migration) and the
+Gemini prompt. **Recommended:** 1, then 2; 3 only after testing on the real internal application.
+
+**Built: options 1 and 2** (approved). Option 3 is not built.
+
+The list-of-steps model turned out not to be needed. A state already records its parent, and the parent can itself
+be a state, so a chain is the walk up `parent_id` to the page; code generation already followed it. The one
+addition is `Screen.fills` (field id → value), stored in the screen JSON, so no migration.
+
+- **States of states** (`explorer.queue_deeper`, `replay`). When a probe produces a state with text that appeared,
+  the controls it *newly shows* (not links, not the page's own controls) are queued as probes of that state. A
+  probe of a state loads the page, repeats every action of the chain (with its fills), waits after each, and checks
+  that the state's first appeared text is visible again. If any of that fails, the state's controls are not tried
+  and the state is listed under "Not explored" with the reason. `MAX_CHAIN = 3` actions; a state at the limit that
+  shows new controls is listed too.
+- **Fill, then Next** (`samples.NEXT_TEXT`, `samples.field_value`, probe action `fill_click`). A button named
+  Next / Continue / Proceed / Next step / Go to step N (not destructive, not a write) gets a second probe. Before
+  the click, the visible fields of the same form (or, outside forms, the fields outside forms) are filled with
+  harmless values: `AutoTest`, `autotest@example.test`, `5550100`, `https://example.test`, the number field's
+  minimum, the first real option, a date in the field's stated format, required checkboxes ticked. Passwords,
+  other sensitive fields, file fields and optional boxes are left alone. The result is recorded as a click state
+  with `fills`. The step's own Next is queued with the next step, since it usually has the same name.
+- **Validation** (`steps.state_after`, `filled`). A state that needs fills is reached only when the case filled
+  those same fields with the same values (the state needing most fills wins). A run of fill/select/check steps
+  followed by a click is checked against the screen where the filling began, as exploring did it.
+- **Cases** (`heuristics.effect_cases`). A state whose parent is a state now gets a case if every link of the
+  chain was reached by a control of its own parent. The title names the chain: "Clicking 'Show specs' shows
+  'Specs: 16 GB RAM' (after clicking 'Products' then clicking 'Laptops')". A fill state's case fills the same
+  fields, clicks Next and checks what the next step showed.
+
+Test (`test_m31_multistep.py`, 21 tests): a synthetic page with a 4-level menu and a 3-step wizard. Exploring
+reaches level 3 and lists level 4 as not explored; it reaches step 2 and step 3 with the expected fills and never
+fills the password; Next without values gives the form's own message as a separate state; "Place order" on
+step 3 is never clicked; the generated suite (chained menu cases and the full wizard case) passes against the page.
+
+Limits: tested on a synthetic page only. Values are generic, so a step that rejects them (a real postcode, a
+known customer number) stops at that step; the step that rejected them is still recorded as a state with its
+message. Only Next buttons get fills; a step advanced by a tab or a link is reached only by option 1. A chain is
+repeated from a fresh page in every test, so a test of step 3 is slower and has more ways to flake than a
+one-action test.
+
+## Phase 8f — Sign in again when the session expires
+
+A login session made from a saved credential (7d) was signed in at the start of each exploration and execution
+only. A site with a short server-side timeout could end it part-way, and AutoTest then only reported the login
+redirects.
+
+- **Exploring** (`explore(relogin=...)`, `pipeline._relogin`). A page that redirects to the login page triggers
+  one new sign-in with the saved credential (the same headless sign-in as "Sign in now", run on its own thread
+  because Playwright's sync API cannot nest). If it works, the browser context is rebuilt with the new state and
+  the page is opened again; at most 3 times a run, once per page. If it fails, the page is listed under "Not
+  explored" (login redirects) with the reason.
+- **Executing** (`execute(refresh_session=...)`). The generated `goto` helper checks whether a page landed on the
+  login page (`AUTOTEST_LOGIN_PATH`, default `/login`) and stops the test as `session_expired` (never passed).
+  The executor then signs in again, rewrites the session file, and runs the expired tests once more; at most twice
+  a run. Without a saved credential, they stay blocked as session expired.
+- Passwords stay where 7d put them: typed by the sign-in code, never in scripts, logs, prompts or output
+  (`test_m30_relogin.py` checks the password never appears in any output).
+
+Test (`test_m30_relogin.py`, 6 tests): a site whose session expires after a few requests, signed in again during
+exploring and during execution; a failed re-sign-in; no credential; the password never printed; the pipeline hook.

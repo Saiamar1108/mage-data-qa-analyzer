@@ -105,8 +105,13 @@ The pipeline has one plain orchestrator and no AI agents. AI is used in exactly 
   Non-secret values (username, host, port) are shown so you can see what a credential points at.
 - **Sign in now** types a login credential into the login page in a *headless* browser and saves the result
   as a login session marked "Signs in automatically". Such a session is signed in again at the start of every
-  exploration and every execution, so it does not expire during a run. If signing in fails (password
-  changed), the run stops with that reason instead of exploring signed out.
+  exploration and every execution. If the site still ends the session part-way (a short server-side timeout),
+  AutoTest types the saved credential again, checks the sign-in worked, and carries on: while exploring, the page
+  that redirected to the login page is opened again (at most 3 times a run); while executing, a test that landed
+  on the login page is reported `session_expired` and run once more after signing in (at most twice a run). If
+  signing in fails (password changed), the run stops, or the page is listed under "Not explored", with that
+  reason; nothing is explored or passed signed out. Set `AUTOTEST_LOGIN_PATH` when the login page is not
+  `/login`.
 - Handles a username-first, password-next login. It types only on the login URL's own origin: a page that
   hands over to another host (single sign-on) gets nothing typed. It stops at one-time codes: AutoTest does not
   get past MFA by itself; use a manual login session for such accounts.
@@ -150,6 +155,48 @@ The pipeline has one plain orchestrator and no AI agents. AI is used in exactly 
   reported as blocked). Other approved cases (e.g. sign-in negatives) also run in this mode and are not
   cleaned up: they do not create records with AutoTest's marker.
 
+**1d+. Test-environment mode: invalid saves**
+- On a form where deleting its own record was seen to work, AutoTest also tries up to eight invalid saves: a
+  second record with the same name, a field that is too long, special characters only, an optional field left
+  empty, and a wrong format in a plain text field whose label asks for an e-mail address, URL or phone number.
+  It never blanks the name or fills it with symbols only: a record saved that way would not carry AutoTest's
+  marker, and AutoTest could not tell it from existing data.
+- **Refused with a message** -> a test case: save with that data, expect the message, expect no new record (for
+  a duplicate: the first record is still shown once). The message is the one the application showed; when it
+  contains the record's name, the test uses the name of its own run.
+- **Accepted** -> the record is deleted at once (both records for a duplicate). For a wrong format or a
+  duplicate name this is listed as a manual **possible defect** case for a person to judge; it is never a pass
+  or a fail. An accepted empty optional field, symbols or long text is not reported: that may be correct.
+- **Stopped by the browser** (required, maxlength, type=email) or **no message seen** -> no case.
+- Generated tests remove whatever they created in `finally`, including a second record with the same name.
+
+**1d++. Test-environment mode: other ways of adding a record, and its details page**
+- After the add/edit/delete flow works on a form, AutoTest also adds records (each with its own `autotest-…`
+  name, deleted straight after) with: every optional field filled (an e-mail, URL or phone value where the
+  label asks for one), each option of each dropdown (up to 4), and each checkbox ticked and not ticked. Up to 8.
+- For each it notes what the record's row in the list shows, and, if a link in the row (its name, or
+  View/Details) opens the record's own page, what that page shows. A checkbox is checked by the text that
+  differs between the ticked and unticked records (e.g. "Billable" in the row, "Yes"/"No" on the page).
+- A variant becomes a test case only if something it saved was seen: a variant whose row and page look the same
+  as an ordinary add is not listed (it would repeat the add case).
+- One more case opens the record's page from its row after renaming it, and checks the new name is shown there
+  and the old one is not.
+
+**1e. Manual cases: what AutoTest saw but will not do**
+- Some controls exploration finds are never used by AutoTest: jobs (run, start, sync, import, masking…), deleting
+  or changing existing records, payment and checkout, closing an account, logout, and saves that no automated
+  case covers (in read-only mode: every save). Each one becomes a case marked **manual · not automated**, with
+  the reason, the steps (open the screen, the fields to fill, the control to click) and what was seen.
+- A manual case is never turned into a script, never executed and never gets a result: it cannot pass, fail or
+  change a pass rate. The report, the run page and the Excel export (column **Automation**) show it separately.
+  **Compare with official sheet** reports how many matches are automated and how many are manual only.
+- A control is listed once: the same logout link on every page is one case, the Delete button in every row of a
+  list is one case, and a control an automated case already clicks (or a test-environment case already
+  exercises on AutoTest's own record) is not listed again.
+- A manual case cannot hide an automated one: `automation` is set at generation and is not editable, and a
+  manual case must still end on a control AutoTest refuses or does not cover.
+- Its expected result says the outcome was not observed. AutoTest does not guess what a job or a payment does.
+
 **2. Advanced screen discovery**
 
 What it finds:
@@ -167,7 +214,7 @@ Containment:
 
 Duplicates and loops:
 - Duplicates are merged by URL pattern (`/products/1` = `/products/2`, `#/reports/2` = `#/reports/3`) and by **element fingerprint**, so the same content under another URL or an unchanged state is not repeated.
-- Loops are bounded by the max screens setting, 10 triggers per page, one level of UI state, depth 3 and a 240-second time budget.
+- Loops are bounded by the max screens setting, 10 triggers per page, one level of UI state (three in full coverage), depth 3 and a 240-second time budget.
 
 **2b. Full coverage mode (New run → Coverage → Full coverage)**
 
@@ -233,6 +280,20 @@ Results and evidence:
 - Failed attempts also keep a Playwright trace (`AUTOTEST_TRACE=failure|always|off`), which you can open with `npx playwright show-trace`.
 - Failed attempts also keep the page DOM. `environment.json` (and the report header) records the Chromium version and settings used.
 - Each test has its own limit (`AUTOTEST_TEST_TIMEOUT_S`, default 90). A crashed or stuck browser is relaunched for the next test. When the whole suite reaches `AUTOTEST_EXEC_TIMEOUT_S`, the tests that finished keep their results and the rest are reported "Not run", never passed.
+- Full-coverage exploration tries controls side by side: `AUTOTEST_EXPLORE_WORKERS` browser contexts at once (default: the number of CPU cores, at most 4; `1` tries one at a time). Each probe still has a fresh context of its own and its results are taken in the same order as one at a time, so the screens found are the same.
+- **Not explored** (report section, Explorer tab): what exploring left out and why. That covers pages found but never opened because the screen or time limit was reached, links deeper than the depth limit, controls past the per-page limits, controls with no unique locator, iframes from other sites, upload types without a sample, template repeats and links skipped for safety, each with an exact count and examples. Nothing listed there has tests.
+- **More controls:** web components (open shadow DOM), ARIA radios, checkboxes, switches and custom dropdowns, controls inside same-origin iframes, file uploads (AutoTest's own sample files; a wrong type too when the field limits types), date fields in the format they state (`dd/mm/yyyy` …) and drag-to-reorder lists. Uploads and drags are tried in full coverage only.
+- **Multi-step workflows** (full coverage): controls that an opened menu or dialog newly shows are tried in turn,
+  up to 3 actions from the page (menu → submenu → item). A step of a multi-step form is filled with harmless
+  values (`AutoTest`, `autotest@example.test`, the first real option, a date in the field's stated format, required
+  boxes ticked; never passwords or files) and its **Next / Continue** pressed, so step 2 and step 3 are explored
+  and tested. Tests repeat the same chain from a fresh page. A step whose button posts, or that sounds like an
+  order or payment, is never pressed. Deeper levels and chains that could not be repeated are listed under
+  **Not explored**.
+- **Infrastructure checks** before exploring (read-only): DNS (with a VPN hint for internal or unresolvable names), the egress policy, the target port, the TLS certificate (system store, certifi, `AUTOTEST_CA_BUNDLE` for a company CA), the start page and well-known health endpoints (database status *as the application reports it*). While exploring, the application's own API calls are recorded with their status and time. A DNS, policy, TCP or TLS failure stops the run with that reason.
+- Read-only tests run in parallel: `AUTOTEST_EXEC_WORKERS` processes (default: the number of CPU cores, at most 4; `1` runs everything one at a time). Each process has its own browser and its own egress guard. Tests that change data (approved writes, test-environment records) run afterwards, one at a time, never beside another test. All processes of an attempt share the `AUTOTEST_EXEC_TIMEOUT_S` limit.
+- A test during which the safety guard blocked a first-party write stops at its next page wait, as BLOCKED. It would end BLOCKED anyway; before, it first waited out its remaining timeouts (about 5 s).
+- The run page asks for the run every 1.5 s while it is active. An unchanged run answers `304 Not Modified` (each run has a version that every change raises) instead of being rebuilt.
 - Exploration and execution share `AUTOTEST_VIEWPORT` (default `1280x800`), `AUTOTEST_LOCALE` (`en-US`) and `AUTOTEST_TIMEZONE` (`UTC`). Only Chromium is supported: `AUTOTEST_BROWSER` refuses other values.
 
 **5. Benchmarking**
@@ -263,7 +324,22 @@ autotest/backend/.venv/bin/python autotest/backend/demo_server.py 8100
 cd autotest/backend && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-The API has no authentication (by decision). Keep it on `127.0.0.1` or a trusted private network.
+The API has no authentication (by decision). It answers only the client addresses in `AUTOTEST_ALLOWED_CLIENTS` (default: this machine only).
+
+### On a company server
+
+1. Build the dashboard once: `cd autotest/frontend && npm install && npm run build`. The API then serves it from `frontend/dist` on its own port, so you don't need the Vite dev server (it is for one machine only).
+2. Set these in `autotest/.env`, with your own ranges and name:
+   - `AUTOTEST_ALLOWED_CLIENTS=10.20.0.0/16`: the internal network that may use AutoTest. Only private, loopback and link-local ranges are accepted; a public range or `0.0.0.0/0` stops the server at start-up.
+   - `AUTOTEST_ALLOWED_HOSTS=autotest.internal`: the name people type in the browser.
+   - `AUTOTEST_TRUSTED_PROXIES=10.0.0.2`: only if a reverse proxy sits in front. Its `X-Forwarded-For` header is believed; nobody else's is.
+   - `AUTOTEST_SESSION_KEY`: a Fernet key, kept outside the data folder.
+3. Start the API on the server's address: `.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000`. Put TLS in front with the company's reverse proxy.
+
+Secrets stay out of the evidence:
+- Screenshots paint over password fields, fields named like tokens, keys or secrets, and every value a test typed from a saved credential.
+- A failed test's saved HTML and log have those values removed.
+- A test that typed a secret keeps no Playwright trace.
 
 Network safety settings (Phase 7):
 - `AUTOTEST_ALLOWED_HOSTS` (default `localhost,127.0.0.1,::1`): host names the API answers to. Requests with any other `Host` are refused, which blocks DNS-rebinding pages. Add the name you serve AutoTest under.
@@ -279,7 +355,7 @@ Open http://localhost:5173. To explore DemoShop's members area:
 2. Sign in as `demo` / `demo123` with verification code `246810`, then click **Save session**.
 3. Pick the session when you start a run.
 
-Tests (backend 73, including real Playwright crawls, sessions and execution against DemoShop; frontend 9):
+Tests (backend 378, including real Playwright crawls, sessions and execution against DemoShop; frontend 22):
 
 ```bash
 cd autotest/backend && .venv/bin/python -m pytest -q
@@ -337,20 +413,23 @@ These are upper-bound numbers from a small deterministic fixture.
 ## Limitations
 
 - **Expected behaviour is inferred, not known.** Tests check navigation, field validity, visibility and text that was actually seen. They cannot know business rules, and the validator deliberately rejects cases that assume them.
-- **Discovery depth:** UI states are explored one click deep from a page. Multi-step flows (e.g. fill a form, then a wizard step 2) and states inside states are not explored. Form submission is never used for discovery.
+- **Discovery depth:** standard coverage explores UI states one action deep from a page. Full coverage goes up to 3 actions, only through controls a state newly shows, and fills a form step only to press its Next. Workflows that need a server write (create → approve → close) are not explored. Form submission is never used for discovery, except a Next that submits a GET form. Tested on a synthetic menu and wizard, not yet on a real application.
 - **Client-side state:** exploration clicks run JavaScript in the page, and the network is read-only. A site that changes local state on a plain button click (not a submit, not destructive-sounding) could still change client-side data for the test account. Use a dedicated test account.
-- **Sessions:** cookies can expire; AutoTest detects login redirects but cannot refresh a session. OTP, MFA and CAPTCHA are completed by a human; they are never bypassed. The login window opens on the backend machine, so remote or headless hosting needs a desktop or VNC.
+- **Sessions:** a manual login session cannot be refreshed (AutoTest has no credential for it), so an expired one is reported as such. A session made from a saved credential is signed in again when it expires, but a site that asks for a one-time code at that point stops the re-sign-in. OTP, MFA and CAPTCHA are completed by a human; they are never bypassed. The login window opens on the backend machine, so remote or headless hosting needs a desktop or VNC.
 - **Session key:** if `AUTOTEST_SESSION_KEY` is not set, the key file sits next to the encrypted sessions. That protects against accidental disclosure, not against someone with access to the machine.
 - **Personal data:** accessibility snapshots of logged-in pages (minus input values and token-like strings) are sent to Gemini. Do not use accounts whose visible data you may not share with the AI provider.
 - Validity checks use the browser's built-in constraints (`checkValidity`). Custom JavaScript validation is only covered by seen-text assertions.
 - **State verification is limited to what the page shows.** Tests read counters, elements and pages. They do not call the site's APIs or inspect its database. A cart that shows the right count but stores the wrong item passes unless the cart page shows the difference.
 - **Approved writes are only as safe as the scope you give.** Checkout, payment, login, registration and password-reset submissions are never performed against real sites. Their negative cases can only check that the page stayed signed out; nothing verifies the server's error message.
-- **Full coverage is one action deep.** Each control is tried from a fresh page load. Combinations (two filters
-  together, a filter then page 2) and flows that need a write (cart, checkout) are not explored. The expectation is
+- **Full coverage tries one control at a time.** Each control is tried from a fresh page load (after repeating
+  the steps to its state). Combinations (two filters together, a filter then page 2) and flows that need a write
+  (cart, checkout) are not explored. The expectation is
   what the page showed during exploration; if the site's data changes between exploration and execution (new
   products, stock), those cases fail and must be reviewed, not trusted.
-- **Screen budget:** on larger sites the max-screens limit decides what is covered. Pages beyond it get no tests, and the report does not know they exist.
+- **Screen budget:** on larger sites the max-screens and time limits decide what is covered. Pages beyond them get no tests; the report's **Not explored** section lists them (up to 50 per kind, with exact totals).
 - **Gemini output varies between runs.** Accepted case counts differed by about ±5 between identical DemoShop runs. The validator rejects 30–45% of Gemini drafts.
-- No parallel test execution within a run. The dashboard has no login of its own: keep it on localhost.
+- Tests that create, edit or delete records run one at a time (read-only tests run in parallel). The dashboard has no login of its own: keep it on localhost.
 - The authorization checkbox is an attestation; domain ownership is not verified.
+- **Controls:** effects inside iframes are not observed (frame controls get no effect-based tests); one level of iframes; closed shadow roots are invisible; upload types other than CSV, TXT, JSON, PNG and PDF are listed, not tried; one drag per list, none between lists; create forms in test-environment mode do not attach files. The new control types were tested on a synthetic page, not yet on a real component library.
+- **Infrastructure:** databases and internal services are never contacted; their state is only what the application's health endpoint says. Only the target's own port is checked.
 - **SSRF protection covers the browser, not everything.** Every browser connection goes through AutoTest's egress proxy, which refuses internal addresses after DNS resolution. The generated suite only gets the proxy when AutoTest runs it: a downloaded suite run on its own has no egress guard (`environment.json` records `egress_guard`).

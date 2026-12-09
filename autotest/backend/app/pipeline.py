@@ -16,8 +16,9 @@ from typing import Callable
 import time
 import traceback
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from . import codegen, connections, executor, explorer, generator, lifecycle, reporter
+from . import codegen, connections, executor, explorer, generator, infra, lifecycle, manual, reporter
 from .ai import GeminiDesigner, estimate_cost
 from .config import Settings
 from .db import Store
@@ -25,7 +26,7 @@ from .jobs import JobCancelled, JobQueue, QueueFull, RunBusy
 from .logs import run_id_var
 from .models import ReviewStatus, RunStage
 from .safety import validate_target, validate_write_scope
-from .sessions import SessionManager
+from .sessions import SessionError, SessionManager
 from .steps import accept_drafts
 
 log = logging.getLogger(__name__)
@@ -158,12 +159,54 @@ class Pipeline:
             self._discover(run_id, Checkpoint())
         return run_id
 
+    # ---- signing in again when a session expires during a run -----------------------------------
+    def _relogin(self, session_id: str, progress: Callable[[str], None]) -> Callable[[], dict | None] | None:
+        """For a session with a saved credential: sign in again (AutoTest types the username and password on the
+        login page and checks it worked) and return the new storage state; None when that fails."""
+        meta = self.sessions.get(session_id) or {}
+        if not meta.get("credential_id"):
+            return None  # a manual login: only the person can sign in again
+
+        def again() -> dict | None:
+            try:
+                if not self.sessions.refresh(session_id):
+                    return None
+            except SessionError as exc:
+                progress(f"Signing in again failed: {exc}")
+                return None
+            progress("Signed in again with the saved credential")
+            return self.sessions.vault.load(session_id)
+        return again
+
+    def _refresh_file(self, session_id: str, state_file: Path) -> Callable[[], bool] | None:
+        """Like _relogin, for test execution: the new session replaces the tests' 0600 session file."""
+        again = self._relogin(session_id, lambda _m: None)
+        if again is None:
+            return None
+
+        def refresh() -> bool:
+            state = again()
+            if not state:
+                return False
+            state_file.write_text(json.dumps(state))  # same file, still 0600; removed after the run
+            return True
+        return refresh
+
     def _discover(self, run_id: int, checkpoint: Checkpoint) -> None:
         run = self.store.get_run(run_id)
         target = validate_target(run["url"], authorized=True)  # already attested at start
         progress = checkpoint.wrap(lambda m: self.store.set_stage(run_id, RunStage.EXPLORING, m))
         progress("Starting browser")
-        state, login_url, explore_warnings = None, None, []
+        state, login_url, explore_warnings, gaps = None, None, [], {}
+        progress("Checking DNS, network, TLS and server health")
+        infrastructure = infra.check(target.url)
+        blocking = next((c for c in infrastructure["checks"] if c["status"] == "failed"
+                         and c["name"] in ("DNS", "Network policy", "TCP", "TLS")), None)
+        if blocking:  # exploring could not reach the site: say why instead of a browser error
+            self.store.set_summary(run_id, {"infrastructure": infrastructure})
+            raise RuntimeError(f"{blocking['name']} check failed: {blocking['detail']}")
+        api_log = infra.ApiLog(target.origin)
+        relogin = self._relogin(run["session_id"], progress) if run.get("session_id") else None
         if run.get("session_id"):
             meta = self.sessions.usable(run["session_id"], target.origin)
             if self.sessions.refresh(run["session_id"]):
@@ -172,14 +215,16 @@ class Pipeline:
         screens = explorer.explore(target.url, target.origin, self.run_dir(run_id) / "screens",
                                    max_screens=run["max_screens"], nav_timeout_ms=self.settings.nav_timeout_ms,
                                    progress=progress, storage_state=state, login_url=login_url,
-                                   warnings=explore_warnings, write_scope=run["options"].get("write_scope") or [],
+                                   warnings=explore_warnings, gaps=gaps, api_log=api_log, relogin=relogin, write_scope=run["options"].get("write_scope") or [],
                                    seed_paths=run["options"].get("seed_paths") or [],
                                    context_options=self.settings.context_options(),
                                    coverage=run["options"].get("coverage") or "standard",
                                    write_mode=run["options"].get("write_mode") or "read_only",
+                                   probe_workers=self.settings.explore_workers,
                                    time_budget_s=self.settings.explore_time_full_s
                                    if run["options"].get("coverage") == "full" else explorer.DEFAULT_TIME_BUDGET_S)
         del state
+        infrastructure["apis"] = api_log.summary()
         self.store.save_screens(run_id, screens)
         if not screens:
             raise RuntimeError("No screens could be explored at this URL.")
@@ -209,11 +254,15 @@ class Pipeline:
                     added, rejected = self.connection_cases(form, screens, cases)
                     cases += added
                     warnings += [f"Rejected: {r}" for r in rejected]
+        # controls AutoTest saw but will not use (jobs, payment, existing data...): listed for a tester, never run
+        start = max((int(c.id[3:]) for c in cases if c.id[3:].isdigit()), default=0) + 1
+        cases += manual.cases(screens, cases, run["options"].get("write_mode") or "read_only", start)
         self.store.save_screens(run_id, screens)
         self.store.save_test_cases(run_id, cases)
         self.store.set_connections(run_id, [f.model_dump() for f in forms])
         self.store.set_summary(run_id, {"generation_warnings": warnings, "exploration_warnings": explore_warnings,
-                                        "generation_stats": gen_stats})
+                                        "generation_stats": gen_stats, "coverage_gaps": gaps,
+                                        "infrastructure": infrastructure})
         log.info("run=%s stage=generated screens=%d cases=%d", run_id, len(screens), len(cases))
         self.store.set_stage(run_id, RunStage.AWAITING_REVIEW,
                              f"{len(screens)} screens, {len(cases)} test cases ready for review")
@@ -268,8 +317,12 @@ class Pipeline:
             raise KeyError(run_id)
         if run["stage"] not in (RunStage.AWAITING_REVIEW.value, RunStage.COMPLETED.value, RunStage.FAILED.value):
             raise RuntimeError(f"Run is in stage '{run['stage']}' and cannot be executed now.")
-        if not [c for c in self.store.get_test_cases(run_id) if c.status == ReviewStatus.APPROVED]:
+        approved = [c for c in self.store.get_test_cases(run_id) if c.status == ReviewStatus.APPROVED]
+        if not approved:
             raise RuntimeError("Approve at least one test case first.")
+        if all(c.automation == "manual" for c in approved):
+            raise RuntimeError("Only manual cases are approved. They are listed for a tester and never run by "
+                               "AutoTest: approve at least one automated case.")
         if background:
             self._enqueue(run_id, "execute", run["stage"], "Waiting for a worker to run the approved tests")
         else:
@@ -279,7 +332,9 @@ class Pipeline:
         run = self.store.get_run(run_id)
         target = validate_target(run["url"], authorized=True)
         screens = self.store.get_screens(run_id)
-        approved = [c for c in self.store.get_test_cases(run_id) if c.status == ReviewStatus.APPROVED]
+        approved_all = [c for c in self.store.get_test_cases(run_id) if c.status == ReviewStatus.APPROVED]
+        approved = [c for c in approved_all if c.automation != "manual"]  # manual cases are never executed
+        manual_cases = [c for c in approved_all if c.automation == "manual"]
         base = self.run_dir(run_id)
 
         checkpoint.check()
@@ -293,6 +348,7 @@ class Pipeline:
         self.store.set_stage(run_id, RunStage.EXECUTING, f"Running {len(approved)} tests in headless Chromium, {mode}")
         index = json.loads((suite / "index.json").read_text()) if (suite / "index.json").exists() else {}
         started = time.monotonic()
+        refresh_session = None
         with contextlib.ExitStack() as stack:
             extra_env = dict(self.settings.browser_env())
             if run.get("session_id"):
@@ -301,6 +357,10 @@ class Pipeline:
                 state_file = stack.enter_context(
                     self.sessions.vault.temp_file(run["session_id"], self.settings.data_dir / "tmp"))
                 extra_env["AUTOTEST_STORAGE_STATE"] = str(state_file)
+                meta = self.sessions.get(run["session_id"]) or {}
+                if meta.get("login_url"):  # a test sent to the login page then counts as "session expired"
+                    extra_env["AUTOTEST_LOGIN_PATH"] = urlsplit(meta["login_url"]).path or "/"
+                refresh_session = self._refresh_file(run["session_id"], state_file)
             forms = [connections.ConnectionForm(**f) for f in run.get("connections") or []]
             if forms and self.sessions and self.sessions.credentials:
                 # only the credentials linked to this run, and only into the test process
@@ -313,7 +373,8 @@ class Pipeline:
                                           nav_timeout_ms=self.settings.nav_timeout_ms, extra_env=extra_env,
                                           write_scope=scope, write_mode=write_mode, origin=target.origin,
                                           script_index=index,
-                                          cancel=checkpoint.event)
+                                          cancel=checkpoint.event, workers=self.settings.exec_workers,
+                                          refresh_session=refresh_session)
         checkpoint.check()  # cancelled while the tests ran: partial results are discarded, not saved
         elapsed = round(time.monotonic() - started, 1)
         self.store.save_results(run_id, results)
@@ -324,9 +385,11 @@ class Pipeline:
         summary = reporter.summarize(screens, approved, results, all_cases=all_cases,
                                      generation_stats=previous.get("generation_stats") or {},
                                      duration_s=elapsed, write_scope=scope, write_mode=write_mode,
-                                     history=previous.get("execution_history") or [])
+                                     history=previous.get("execution_history") or [], manual=manual_cases)
         for key in ("generation_warnings", "exploration_warnings", "generation_stats"):
             summary[key] = previous.get(key, [])
+        summary["coverage_gaps"] = previous.get("coverage_gaps") or {}
+        summary["infrastructure"] = previous.get("infrastructure") or {}
         env_file = suite / "environment.json"
         if env_file.exists():  # browser version and context settings the tests really ran with
             try:

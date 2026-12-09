@@ -36,7 +36,8 @@ def _bucket(rows: list[tuple[TestCase, TestResult]]) -> dict[str, int]:
 def summarize(screens: list[Screen], cases: list[TestCase], results: list[TestResult], *,
               all_cases: list[TestCase] | None = None, generation_stats: dict | None = None,
               duration_s: float = 0.0, write_scope: list[str] | None = None, write_mode: str = "",
-              history: list[dict] | None = None) -> dict[str, Any]:
+              history: list[dict] | None = None, manual: list[TestCase] | None = None) -> dict[str, Any]:
+    """`manual`: approved manual cases. They are listed for a tester and never counted in any outcome or rate."""
     by_case = {r.test_case_id: r for r in results}
     executed = [(c, by_case[c.id]) for c in cases if c.id in by_case]
     counts = {k: sum(1 for _, r in executed if r.outcome == k) for k in OUTCOMES}
@@ -81,6 +82,12 @@ def summarize(screens: list[Screen], cases: list[TestCase], results: list[TestRe
         "mode": "test environment (own autotest-… records only)" if write_mode == "test_env" else
         "approved writes" if write_scope else "read-only", "write_scope": write_scope or [],
         "generated_cases": len(all_cases),
+        "generated_manual": sum(c.automation == "manual" for c in all_cases),
+        "manual": {"approved": len(manual or []),
+                   "by_reason": dict(Counter(c.manual_reason for c in manual or [])),
+                   "cases": [{"test_case_id": c.id, "title": c.title, "screen_id": c.screen_id,
+                              "priority": c.priority, "reason": c.manual_reason,
+                              "preconditions": c.preconditions} for c in manual or []]},
         "approved_cases": sum(c.status == ReviewStatus.APPROVED for c in all_cases),
         "rejected_in_review": sum(c.status == ReviewStatus.REJECTED for c in all_cases),
         "total": len(executed), **counts, "verified": verified,
@@ -129,6 +136,83 @@ def _table(headers: list[str], rows: list[list[Any]]) -> str:
     head = "".join(f"<th>{_e(h)}</th>" for h in headers)
     body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
     return f"<table><tr>{head}</tr>{body}</table>"
+
+
+
+STOP_REASONS = {"screen_limit": "the screen limit was reached", "time_limit": "the exploration time limit was reached",
+                "bot_challenge": "the site showed a bot-protection challenge"}
+
+
+def gap_rows(gaps: dict[str, Any]) -> list[tuple[str, int, list[str]]]:
+    """(what, how many, examples) for every kind of thing exploring did not reach. None of these have tests."""
+    def items(key: str, fmt) -> tuple[int, list[str]]:
+        part = gaps.get(key) or {}
+        return part.get("total", 0), [fmt(x) for x in part.get("items", [])]
+
+    rows = [
+        ("Pages found but never opened (limit reached)", *items("unvisited_pages", str)),
+        ("Search pages never opened (limit reached)", *items("unvisited_searches", str)),
+        ("Filter/sort results never opened", *items("unexplored_filters", str)),
+        ("Pages whose menus/tabs/controls were not tried", *items(
+            "unprobed_controls", lambda x: f"{x['path']} ({x['controls']} control(s))")),
+        ("Links deeper than the depth limit", *items("too_deep", str)),
+        ("Pages with more controls than were tried", *items(
+            "trigger_capped", lambda x: f"{x['path']} ({x['tried']} of {x['controls']})")),
+        ("Pages with more elements than the per-page limit", *items(
+            "element_capped", lambda x: f"{x['path']} (first {x['limit']} kept)")),
+        ("Controls with no unique, stable locator (never guessed)", *items(
+            "no_locator", lambda x: f"{x['path']} ({x['controls']}: {', '.join(x['examples'])})")),
+        ("Embedded frames from another site (never entered)", *items(
+            "foreign_frames", lambda x: f"{x['host']} (on {x['path']})")),
+        ("Upload fields for file types AutoTest has no sample of", *items(
+            "no_sample", lambda x: f"{x['field']} (accepts {x['accept']})")),
+        ("Further pages of an already-tested template", *items(
+            "template_skipped", lambda x: f"{x['template']}* ({x['skipped']} skipped, e.g. {', '.join(x['examples'])})")),
+        ("Links never followed for safety (logout, delete, payment...)", *items(
+            "unsafe_links", lambda x: f"{x['path']} ({x['label']})" if x.get("label") else x["path"])),
+        ("Pages that redirected to the login page", *items("login_redirects", str)),
+        ("Pages that redirected to another site", *items("off_origin", str)),
+        ("Opened menus / form steps whose new controls were not tried", *items(
+            "deeper_states", lambda x: f"{x['path']} after '{x['after']}' ({x['controls']} control(s): {x['reason']})")),
+    ]
+    return [r for r in rows if r[1]]
+
+
+def gaps_html(gaps: dict[str, Any]) -> str:
+    if not gaps:
+        return "<p class=muted>Not recorded for this run (explored before AutoTest listed what it skipped).</p>"
+    rows = gap_rows(gaps)
+    lim = gaps.get("limits") or {}
+    head = (f"<p>Exploring stopped because {_e(STOP_REASONS[gaps['stopped_by']])}. " if gaps.get("stopped_by")
+            else "<p>Exploring finished before any limit was reached. ") + \
+        (f"Limits: {lim.get('max_screens')} screens, link depth {lim.get('max_depth')}, "
+         f"{lim.get('time_budget_s')}s.</p>" if lim else "</p>")
+    if not rows:
+        return head + "<p>Nothing was left out.</p>"
+    table = _table(["Not explored", "Count", "Examples (up to 50)"], [
+        [_e(what), n, "<br>".join(_e(x) for x in examples)] for what, n, examples in rows])
+    return head + "<p class=muted>Everything listed here has <b>no generated tests</b>. A pass rate covers only what was " \
+        "explored.</p>" + table
+
+
+def infra_html(infra: dict[str, Any]) -> str:
+    if not infra:
+        return "<p class=muted>Not recorded for this run.</p>"
+    rows = [[_e(c["name"]), f"<b>{_e(c['status'])}</b>", _e(c.get("ms", "")), _e(c["detail"])] for c in infra["checks"]]
+    html = _table(["Check", "Result", "ms", "Detail"], rows)
+    apis = infra.get("apis") or {}
+    if apis.get("endpoints"):
+        html += (f"<p>Backend API requests the application made while AutoTest explored it: {apis['total_calls']} calls to "
+                 f"{len(apis['endpoints'])} endpoints; {apis['with_errors']} with server errors, {apis['slow']} slow. "
+                 "Recorded passively (AutoTest added no requests).</p>")
+        html += _table(["Method", "Path", "Calls", "Statuses", "Median ms", "Max ms", "Problems"], [
+            [_e(r["method"]), _e(r["path"]), r["count"], _e(", ".join(f"{k}x{v}" for k, v in sorted(r["statuses"].items()))),
+             _e(r["median_ms"]), _e(r["max_ms"]),
+             _e("; ".join(x for x in [f"{r['server_errors']} server error(s)" if r["server_errors"] else "",
+                                       f"{r['client_errors']} client error(s)" if r["client_errors"] else "",
+                                       "slow" if r["slow"] else "", *r["failures"]] if x))]
+            for r in apis["endpoints"][:50]])
+    return html + "".join(f"<p class=muted>Not checked: {_e(n)}</p>" for n in infra.get("not_checked", []))
 
 
 def write_html(path: Path, run: dict[str, Any], summary: dict[str, Any], screens: list[Screen],
@@ -194,9 +278,15 @@ def write_html(path: Path, run: dict[str, Any], summary: dict[str, Any], screens
                 f" &middot; viewport {_e(vp.get('width', '?'))}x{_e(vp.get('height', '?'))} &middot; locale {_e(env.get('locale', '?'))}"
                 f" &middot; timezone {_e(env.get('timezone_id', '?'))} &middot; per-test limit {_e(env.get('test_timeout_s', '?'))}s"
                 f" &middot; browser launches {_e(env.get('browser_launches', '?'))}</p>") if env else ""
+    man = summary.get("manual") or {"approved": 0, "cases": []}
+    manual_table = _table(["Case", "Screen", "P", "Scenario", "Why AutoTest did not run it"], [
+        [m["test_case_id"], _e(m["screen_id"] + " " + (names.get(m["screen_id"]) or "")), m["priority"] or "-",
+         _e(m["title"]), _e(m["reason"])] for m in man["cases"]])
     card = lambda label, value: f"<div class=card><div class=v>{value}</div><div>{label}</div></div>"  # noqa: E731
     st = summary["stability"]
     uv = summary["unverified_actions"]
+    gaps = summary.get("coverage_gaps") or {}
+    not_explored = ((gaps.get("unvisited_pages") or {}).get("total", 0) if gaps else "not recorded")
     path.write_text(f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>AutoTest report - run {run['id']}</title>
 <style>body{{font-family:Inter,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;margin:0;padding:0 32px 32px;color:#111a33;background:#f4f5f7}}
 header.brand{{position:relative;margin:0 -32px 24px;padding:22px 32px;background:linear-gradient(135deg,#0c1630,#122045 45%,#1a3060);color:#fff}}
@@ -215,10 +305,10 @@ a{{color:#b4511a}}tr.failed td,tr.error td{{background:#fff5f5}}tr.skipped td{{b
 &middot; duration {summary['duration_s']}s</p></header>{env_line}
 <div class=cards>{card('Generated', summary['generated_cases'])}{card('Executed', summary['total'])}{card('Passed', summary['passed'])}
 {card('Failed', summary['failed'] + summary['error'])}{card('Blocked', summary['blocked'])}{card('Skipped', summary['skipped'])}
-{card('Flaky', summary['flaky'])}{card('Pass rate (all executed)', str(summary['pass_rate_all']) + '%')}{card('Pass rate (excluding ' + str(summary['blocked']) + ' blocked)', str(summary['pass_rate']) + '%')}
+{card('Manual (not automated)', man['approved'])}{card('Flaky', summary['flaky'])}{card('Pass rate (all executed)', str(summary['pass_rate_all']) + '%')}{card('Pass rate (excluding ' + str(summary['blocked']) + ' blocked)', str(summary['pass_rate']) + '%')}
 {card('Priority (P) cases', f"{summary['mandatory_passed']}/{summary['mandatory_total']} passed")}{card('Mandatory failed', summary['mandatory_failed'])}
 {card('Mandatory blocked', summary['mandatory_blocked'])}{card('Screens covered', f"{summary['screens_covered']}/{summary['screens_discovered']}")}
-{card('Duplicates removed', summary['duplicates']['removed'])}{card('Unverified actions', uv['blocked_writes'] + uv['rejected_at_generation'])}
+{card('Pages found, not explored', not_explored)}{card('Duplicates removed', summary['duplicates']['removed'])}{card('Unverified actions', uv['blocked_writes'] + uv['rejected_at_generation'])}
 {card('Consistency', (str(st['consistent_pct']) + '% same outcome over ' + str(st['executions']) + ' executions') if st['consistent_pct'] is not None else 'n/a (needs 2 executions)')}</div>
 <p class=muted>Pass rate (all executed) = passed / executed. Pass rate (excluding blocked) = passed / (passed + failed + error). Blocked cases could not be verified (read-only mode blocked a
 server write, the action was outside the approved write scope, or the site showed a bot challenge) and never count as passed.
@@ -229,8 +319,13 @@ because they never checked their outcome.</p>
 <h2>What the passing tests prove</h2><p class=muted>A pass proves only what its checks observe. Presence-only
 passes show a page or element is there; they do not show that a feature works.</p>{levels}
 <h2>Screen coverage</h2>{cov}
+<h2>Not explored</h2>{gaps_html(gaps)}
+<h2>Infrastructure</h2>{infra_html(summary.get('infrastructure') or {})}
 <h2>Failures</h2>{fails if summary['failures'] else '<p>None.</p>'}
 <h2>Blocked (not verified)</h2>{blocked if summary['blocked_cases'] else '<p>None.</p>'}
+<h2>Manual (not automated)</h2><p class=muted>Controls AutoTest saw but will not use (jobs, payment, logout, existing
+data, saves it does not cover). Approved for a tester; never run, never counted as passed or failed.</p>
+{manual_table if man['cases'] else '<p>None.</p>'}
 <h2>Results and traceability (screen &rarr; test case &rarr; script &rarr; execution &rarr; screenshot &rarr; logs &rarr; result)</h2>
 <table><tr><th>Case</th><th>Screen</th><th>Function</th><th>Scenario / expected</th><th>Type</th><th>P</th><th>Result</th><th>Time</th><th>Attempts</th><th>Script</th><th>Screenshot</th><th>Classified logs</th></tr>
 {''.join(rows)}</table>

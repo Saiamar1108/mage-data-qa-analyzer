@@ -57,5 +57,5 @@ def api(data_dir):
 
     import app.main as main
     importlib.reload(main)
-    with TestClient(main.app) as client:  # runs the lifespan: starts and stops the embedded worker
+    with TestClient(main.app, client=("127.0.0.1", 50000)) as client:  # runs the lifespan: starts and stops the embedded worker
         yield client, main

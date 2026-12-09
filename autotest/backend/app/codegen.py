@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import locators
-from . import lifecycle, writeguard
+from . import lifecycle, masking, samples, writeguard
 from .models import Screen, TestCase
 from .safety import BOT_CHALLENGE_JS, BOT_CHALLENGE_TEXT, HARD_BLOCKED_PATH, TELEMETRY_PATTERN
 from .steps import index_elements, validate_case
@@ -55,7 +55,21 @@ LOADING_GONE_JS = """() => ![...document.querySelectorAll(
                && getComputedStyle(e).visibility !== 'hidden'; }})"""
 
 
+# First-party writes the safety guard refused during this test (filled by conftest). Such a test ends BLOCKED
+# whatever it asserts, so it stops at the next settle instead of waiting out its remaining timeouts.
+WRITES_BLOCKED = []
+STOP_ON_BLOCKED_WRITE = {{"on": True}}  # off after the first stop and during clean-up, which must always finish
+
+
+def stop_if_write_blocked():
+    if WRITES_BLOCKED and STOP_ON_BLOCKED_WRITE["on"]:
+        STOP_ON_BLOCKED_WRITE["on"] = False
+        blocked("write_blocked", "Not verified: the page tried a server write that the safety guard blocked "
+                f"({{WRITES_BLOCKED[0]}}); the test stopped there.")
+
+
 def settle(page):
+    stop_if_write_blocked()
     try:
         page.wait_for_load_state("domcontentloaded")
         page.wait_for_load_state("networkidle", timeout=3000)
@@ -66,11 +80,26 @@ def settle(page):
     except PlaywrightError:
         pass
     check_bot_challenge(page)
+    stop_if_write_blocked()
+
+
+LOGIN_PATH = os.environ.get("AUTOTEST_LOGIN_PATH") or None
+
+
+def check_signed_in(page, path):
+    """Opening a page that is not the login page but landing on it means the saved session has expired: the
+    test cannot verify anything there, so it is blocked (and retried after AutoTest signs in again)."""
+    if not LOGIN_PATH or path.split("?")[0].split("#")[0] == LOGIN_PATH:
+        return
+    from urllib.parse import urlsplit
+    if (urlsplit(page.url).path or "/") == LOGIN_PATH:
+        blocked("session_expired", f"Signed out: {{path}} redirected to the login page; the saved session expired.")
 
 
 def goto(page, path):
     response = page.goto(BASE_ORIGIN + path, wait_until="domcontentloaded")
     check_bot_challenge(page)
+    check_signed_in(page, path)
     if response is not None:
         assert response.status < 400, f"{{path}} returned HTTP {{response.status}}"
     settle(page)
@@ -81,6 +110,15 @@ def rx(pattern):
 
 
 TYPED_SECRET = {{"value": False}}  # a Playwright trace records typed values: such a test keeps no trace
+SECRET_VALUES = []  # values this test typed with secret(): masked in its screenshot, page HTML and log
+
+
+def sample_file(name):
+    """One of AutoTest's own harmless sample files, written next to this suite (never user data)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", name)
+    if not os.path.isfile(path):
+        raise AssertionError(f"Sample file {{name}} is missing from the suite")
+    return path
 
 
 def secret(name):
@@ -88,6 +126,7 @@ def secret(name):
     if not value:
         pytest.skip(f"Credential {{name}} not provided (set it as an environment variable)")
     TYPED_SECRET["value"] = True
+    SECRET_VALUES.append(value)
     return value
 
 
@@ -180,7 +219,9 @@ Reliability rules:
 * a per-test time limit stops a hung test (it fails as a timeout) instead of using up the suite's limit;
 * if the browser crashed, disconnected or a test timed out, the next test gets a newly launched browser;
 * each finished test is appended to results-attempt-N.jsonl, so results survive a suite timeout;
-* failures keep a screenshot, the page HTML, the browser log and a Playwright trace.
+* failures keep a screenshot, the page HTML, the browser log and a Playwright trace;
+* secrets never reach the evidence: screenshots paint over password and other sensitive fields and any typed
+  secret value, the saved HTML and log have them replaced, and a test that typed a secret keeps no trace.
 """
 import fnmatch
 import json
@@ -193,7 +234,9 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import sync_playwright
 
-from autotest_helpers import BASE_ORIGIN, HARD_BLOCKED_PATH, PAYMENT_HOSTS, TELEMETRY, TYPED_SECRET
+import autotest_masking as masking
+from autotest_helpers import (BASE_ORIGIN, HARD_BLOCKED_PATH, PAYMENT_HOSTS, SECRET_VALUES, STOP_ON_BLOCKED_WRITE,
+                              TELEMETRY, TYPED_SECRET, WRITES_BLOCKED)
 from autotest_lifecycle import CLEANUP, DIALOG, LEDGER
 from autotest_writeguard import OWN_MARK, SAFE_METHODS
 from autotest_writeguard import decide as own_data_decide
@@ -279,9 +322,10 @@ def browsers():
                "action_timeout_ms": ACTION_TIMEOUT_MS, "navigation_timeout_ms": NAV_TIMEOUT_MS,
                "test_timeout_s": TEST_TIMEOUT_S, "egress_guard": bool(PROXY)}
         ARTIFACTS.mkdir(parents=True, exist_ok=True)
-        (ARTIFACTS / "environment.json").write_text(json.dumps(env))
+        env_file = ARTIFACTS / os.environ.get("AUTOTEST_ENV_FILE", "environment.json")  # one per parallel worker
+        env_file.write_text(json.dumps(env))
         yield holder
-        (ARTIFACTS / "environment.json").write_text(json.dumps({**env, "browser_launches": holder.launches}))
+        env_file.write_text(json.dumps({**env, "browser_launches": holder.launches}))
         if holder.browser is not None:
             try:
                 holder.browser.close()
@@ -313,12 +357,15 @@ def page(browsers, request):
             return route.continue_()
         same = _origin(req.url) == BASE_ORIGIN
         write = req.method.upper() not in SAFE_METHODS or reason.startswith("change to")
+        app_write = same and write and not TELEMETRY.search(req.url) \
+            and req.resource_type in ("document", "fetch", "xhr", "other")
+        if app_write:
+            WRITES_BLOCKED.append(f"{req.method} {urlsplit(req.url).path or '/'} ({reason})")
         log["blocked_requests"].append({
             "method": req.method, "url": req.url, "reason": reason, "resource_type": req.resource_type,
             "same_origin": same, "telemetry": bool(TELEMETRY.search(req.url)),
             # a first-party write the page tried to make: the test's outcome cannot be trusted
-            "app_write": same and write
-            and not TELEMETRY.search(req.url) and req.resource_type in ("document", "fetch", "xhr", "other"),
+            "app_write": app_write,
         })
         return route.abort()
 
@@ -349,8 +396,11 @@ def page(browsers, request):
     context.route("**/*", guard)
     context.on("response", learn)
     TYPED_SECRET["value"] = False
+    SECRET_VALUES.clear()
     LEDGER.clear()
     CLEANUP.clear()
+    WRITES_BLOCKED.clear()
+    STOP_ON_BLOCKED_WRITE["on"] = True
     DIALOG["accept"] = False
     if TRACE != "off":
         context.tracing.start(screenshots=True, snapshots=True)
@@ -374,9 +424,9 @@ def page(browsers, request):
         browsers.suspect = True  # the next test starts with a new browser
     try:
         if browser.is_connected() and not log["crashed"]:
-            pg.screenshot(path=str(ARTIFACTS / f"{case_id}.png"), full_page=True, timeout=10000)
-            if failed:  # the DOM at the moment of failure, for diagnosis
-                (ARTIFACTS / f"{case_id}.html").write_text(pg.content()[:MAX_DOM_BYTES])
+            masking.screenshot(pg, ARTIFACTS / f"{case_id}.png", SECRET_VALUES, full_page=True, timeout=10000)
+            if failed:  # the DOM at the moment of failure, for diagnosis (sensitive fields emptied)
+                (ARTIFACTS / f"{case_id}.html").write_text(masking.masked_html(pg, SECRET_VALUES)[:MAX_DOM_BYTES])
     except Exception as exc:  # page may be closed or crashed
         log["page_errors"].append(f"screenshot failed: {exc}")
     try:
@@ -386,7 +436,7 @@ def page(browsers, request):
     log["browser_connected"] = browser.is_connected()
     log["cleanup"] = list(CLEANUP)
     log["ended_at"] = time.time()
-    (ARTIFACTS / f"{case_id}.json").write_text(json.dumps(log, indent=2))
+    (ARTIFACTS / f"{case_id}.json").write_text(masking.scrub(json.dumps(log, indent=2), SECRET_VALUES))
     try:
         if TRACE != "off" and browser.is_connected():
             keep = (failed or TRACE == "always") and not TYPED_SECRET["value"]
@@ -436,7 +486,8 @@ def pytest_runtest_makereport(item, call):
             message = text
         with RESULTS.open("a") as f:
             f.write(json.dumps({"name": item.name, "when": report.when, "outcome": report.outcome,
-                                "seconds": round(report.duration, 3), "message": message[-4000:],
+                                "seconds": round(report.duration, 3),
+                                "message": masking.scrub(message, SECRET_VALUES)[-4000:],
                                 "at": time.time()}) + "\\n")
 '''
 
@@ -450,7 +501,7 @@ import os
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect
 
-from autotest_helpers import goto, settle
+from autotest_helpers import STOP_ON_BLOCKED_WRITE, goto, settle
 from autotest_writeguard import DIALOG_SELECTOR, FIELD_WITH_VALUE_JS, OWN_MARK, ROW_TOKENS_JS, Ledger
 
 LEDGER = Ledger()  # records this test created (ids from its own rows and from the server's create responses)
@@ -479,6 +530,21 @@ def own_control(page, name, role, label, deleting=False):
     return target
 
 
+def own_row(page, name, role, label):
+    """The row that shows `name` (an AutoTest record) and the control `label`."""
+    assert OWN_MARK.fullmatch(name), f"{name!r} is not an AutoTest record; AutoTest never changes other data"
+    control = page.get_by_role(role, name=label, exact=True)
+    return page.locator("*", has_text=name).filter(has=control).last
+
+
+def expect_in_row(page, name, role, label, text):
+    expect(own_row(page, name, role, label)).to_contain_text(text)
+
+
+def expect_not_in_row(page, name, role, label, text):
+    expect(own_row(page, name, role, label)).not_to_contain_text(text)
+
+
 def rename_record(page, old, new, save):
     found = page.evaluate(FIELD_WITH_VALUE_JS, old)
     assert found, f"No field holds {old!r} after opening the editor"
@@ -493,29 +559,39 @@ def confirm_in_dialog(page, label):
 
 def clean_up(page, record, list_path, role, label, confirm):
     """Delete this test's record if it still exists. Never raises: the test's own outcome stands."""
+    STOP_ON_BLOCKED_WRITE["on"] = False  # a blocked write must not cut the clean-up short
     if not record.get("created") or record.get("deleted"):
         return
     for name in (record["edited"], record["name"]):
-        try:
-            goto(page, list_path)
-            if not page.get_by_text(name).count():
-                continue
-            own_control(page, name, role, label, deleting=True).click(timeout=5000)
-            if confirm:
-                confirm_in_dialog(page, confirm)
-            settle(page)
-            goto(page, list_path)
-            CLEANUP.append({"name": name, "removed": page.get_by_text(name).count() == 0})
-        except BaseException as exc:  # pytest.skip/fail and timeouts included
-            if isinstance(exc, KeyboardInterrupt):
-                raise
-            CLEANUP.append({"name": name, "removed": False, "error": str(exc).splitlines()[0][:200] if str(exc) else ""})
-        finally:
-            DIALOG["accept"] = False
+        for _ in range(3):  # an accepted duplicate leaves two records with the same name
+            try:
+                goto(page, list_path)
+                before = page.get_by_text(name).count()
+                if not before:
+                    break
+                own_control(page, name, role, label, deleting=True).click(timeout=5000)
+                if confirm:
+                    confirm_in_dialog(page, confirm)
+                settle(page)
+                goto(page, list_path)
+                after = page.get_by_text(name).count()
+                if after == 0 or after >= before:  # removed, or the delete did not take effect: do not retry
+                    CLEANUP.append({"name": name, "removed": after == 0})
+                    break
+            except BaseException as exc:  # pytest.skip/fail and timeouts included
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
+                CLEANUP.append({"name": name, "removed": False,
+                                "error": str(exc).splitlines()[0][:200] if str(exc) else ""})
+                break
+            finally:
+                DIALOG["accept"] = False
+        else:
+            CLEANUP.append({"name": name, "removed": False})
 '''
 
 ALLOWED_IMPORTS = {"os", "re", "json", "fnmatch", "pathlib", "urllib.parse", "pytest", "playwright.sync_api",
-                   "autotest_helpers", "autotest_writeguard", "autotest_lifecycle", "signal", "time"}
+                   "autotest_helpers", "autotest_writeguard", "autotest_lifecycle", "autotest_masking", "signal", "time"}
 TEST_FILE_IMPORTS = {"playwright.sync_api", "autotest_helpers", "autotest_lifecycle"}
 FORBIDDEN_CALLS = {"eval", "exec", "compile", "open", "__import__", "system", "popen", "remove", "rmtree",
                    "unlink", "run", "call", "Popen", "getattr", "setattr", "delattr", "globals", "locals"}
@@ -547,6 +623,15 @@ def _open_screen(screen: Screen, screens_by_id, elements) -> list[str]:
         lines += [f"goto(page, {source.path!r})", f"{locators.render(link.locator)}.click()", "settle(page)"]
     else:
         lines.append(f"goto(page, {screen.path!r})")
+    for field_id, value in screen.fills.items():  # a step of a form filled before its "Next", as explored
+        field = elements[field_id]
+        floc = locators.render(field.locator)
+        if field.kind == "select":
+            lines.append(f"{floc}.select_option(label={value!r})")
+        elif field.kind == "checkbox":
+            lines.append(f"{floc}.check()")
+        else:
+            lines += [f"{floc}.fill({value!r})", f"{floc}.blur()"]
     for element_id in screen.entry:  # UI state: replay the action that produced it, exactly as explored
         loc = locators.render(elements[element_id].locator)
         action, value = screen.trigger_action, screen.trigger_value
@@ -556,6 +641,10 @@ def _open_screen(screen: Screen, screens_by_id, elements) -> list[str]:
             lines.append(f"{loc}.press({value!r})")
         elif action == "fill":
             lines += [f"{loc}.fill({value or ''!r})", f"{loc}.blur()"]
+        elif action == "upload":
+            lines.append(f"{loc}.set_input_files(sample_file({value!r}))")
+        elif action == "drag":
+            lines.append(f"{loc}.drag_to({locators.render(elements[value].locator)})")
         else:
             lines.append(f"{loc}.click()")
         lines.append("settle(page)" if action != "click" else "page.wait_for_timeout(300)")
@@ -598,6 +687,9 @@ def _step_code(step, screens_by_id, elements, entered: dict | None = None) -> li
         "fill": [f"{loc}.fill({value})"],
         "select": [f"{loc}.select_option(label={step.value!r})"],
         "check": [f"{loc}.check()"],
+        "upload": [f"{loc}.set_input_files(sample_file({step.value!r}))", "settle(page)"],
+        "drag": [f"{loc}.drag_to({locators.render(elements[step.other].locator) if step.other in elements else 'None'})",
+                 "settle(page)"],
         "press": [f"{loc}.press({step.value!r})", "settle(page)"],
         "blur": [f"{loc}.blur()", "page.wait_for_timeout(300)"],
         "expect_visible": [f"expect({loc}).to_be_visible()"],
@@ -622,8 +714,9 @@ def render_tests(cases: list[TestCase], screens: list[Screen]) -> str:
         "",
         "from autotest_helpers import (expect_accessible_name, expect_changed, expect_field_value, expect_number,",
         "                              expect_no_text, expect_order, expect_path, expect_text, expect_validity, goto, read_text, rx,",
-        "                              secret, settle)",
-        "from autotest_lifecycle import clean_up, confirm_in_dialog, new_record, own_control, rename_record",
+        "                              sample_file, secret, settle)",
+        "from autotest_lifecycle import (clean_up, confirm_in_dialog, expect_in_row, expect_not_in_row, new_record,",
+        "                                own_control, rename_record)",
         "",
     ]
     for case in cases:
@@ -697,6 +790,9 @@ def validate_script(source: str, filename: str = "<generated>") -> None:
 
 def build_suite(cases: list[TestCase], screens: list[Screen], origin: str, out_dir: Path) -> Path:
     """Write a self-contained pytest suite for approved cases. Returns the suite directory."""
+    manual = [c.id for c in cases if getattr(c, "automation", "automated") == "manual"]
+    if manual:  # the pipeline leaves them out; a manual case must never become a script
+        raise ScriptValidationError(f"Manual cases are never turned into scripts: {', '.join(manual)}")
     out_dir.mkdir(parents=True, exist_ok=True)
     files = {
         "autotest_helpers.py": HELPERS.format(origin=origin, hard_blocked=HARD_BLOCKED_PATH.pattern,
@@ -705,9 +801,11 @@ def build_suite(cases: list[TestCase], screens: list[Screen], origin: str, out_d
         "conftest.py": CONFTEST,
         "autotest_writeguard.py": Path(writeguard.__file__).read_text(),
         "autotest_lifecycle.py": LIFECYCLE_HELPERS,
+        "autotest_masking.py": Path(masking.__file__).read_text(),
         "test_generated.py": render_tests(cases, screens),
         "pytest.ini": "[pytest]\naddopts = -p no:cacheprovider\n",
     }
+    samples.write_all(out_dir / "samples")  # AutoTest's own upload files (see app/samples.py)
     for name, source in files.items():
         if name.endswith(".py"):
             validate_script(source, name)

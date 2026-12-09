@@ -14,13 +14,15 @@ class LocatorSpec(BaseModel):
     strategy: Literal["test_id", "role", "label", "placeholder", "css"]
     value: str
     role: str | None = None  # only for strategy == "role"; value is the accessible name
+    # CSS selector of the same-origin <iframe> the element is in (one level), or None for the page itself
+    frame: str | None = None
     # Regex for the accessible name when it contains a changing number, e.g. "My Cart (0)" -> ^My Cart \(\d+\)$
     name_pattern: str | None = None
 
 
 class Element(BaseModel):
     id: str  # e.g. "S02-E05"
-    kind: Literal["link", "button", "input", "textarea", "select", "checkbox", "radio", "slider"]
+    kind: Literal["link", "button", "input", "textarea", "select", "checkbox", "radio", "slider", "file", "draggable"]
     label: str = ""  # human-readable accessible name
     input_type: str | None = None
     locator: LocatorSpec
@@ -42,6 +44,10 @@ class Element(BaseModel):
     form_action: str | None = None  # path of the owning form's action (submit buttons and fields)
     form_method: str | None = None  # "get" | "post"
     global_nav: bool = False  # same link/control appears on most pages (header/footer)
+    multiple: bool = False  # <select multiple> / <input type=file multiple>
+    accept: str | None = None  # file inputs: the accept attribute (".csv,text/plain", "image/*")
+    placeholder: str | None = None  # e.g. "dd/mm/yyyy": the format a custom date field wants
+    drag_group: int | None = None  # draggable items sharing one parent list (drag-to-reorder)
 
 
 class Screen(BaseModel):
@@ -57,6 +63,9 @@ class Screen(BaseModel):
     headings: list[str] = Field(default_factory=list)
     elements: list[Element] = Field(default_factory=list)
     error: str | None = None
+    # Controls seen several times with the same name and no unique locator (a Delete button in every row).
+    # Never used by automated tests; listed as manual cases when AutoTest would not use them anyway.
+    unlocated: list[dict] = Field(default_factory=list)
     # "page" = reached by URL; "state" = reached from parent_id by clicking `entry` element ids
     kind: Literal["page", "state"] = "page"
     parent_id: str | None = None
@@ -72,7 +81,7 @@ class Screen(BaseModel):
     via: dict | None = None
     # Full-coverage exploration: how the state was reached from its parent and what visibly changed.
     # trigger_action: click (default) | select (option label) | press (key) | fill (value, then blur).
-    trigger_action: Literal["click", "select", "press", "fill"] = "click"
+    trigger_action: Literal["click", "select", "press", "fill", "upload", "drag"] = "click"
     trigger_value: str | None = None
     texts: list[str] = Field(default_factory=list)  # visible text fragments (full coverage only)
     appeared: list[str] = Field(default_factory=list)  # text shown after the trigger and not before
@@ -81,13 +90,16 @@ class Screen(BaseModel):
     # [first, second]: after the trigger, `first` is shown before `second`; before it, the other way round
     # (a sort that only reorders items shows nothing new and hides nothing).
     order: list[list[str]] = Field(default_factory=list)
+    # Multi-step forms: fields of the parent screen filled (field id -> value) right before the entry click,
+    # e.g. step 1 of a wizard filled with harmless sample values, then "Next".
+    fills: dict[str, str] = Field(default_factory=dict)
     # Test-environment write mode: a create -> edit -> delete lifecycle AutoTest performed with its own
     # autotest-xxxxxxxx record on this screen's form, and what it observed (see app/lifecycle.py).
     lifecycle: dict | None = None
 
 
 StepAction = Literal[
-    "goto", "click", "fill", "select", "check", "reload", "press", "blur",
+    "goto", "click", "fill", "select", "check", "reload", "press", "blur", "upload", "drag",
     "expect_visible", "expect_hidden", "expect_text", "expect_url", "expect_invalid", "expect_valid",
     "expect_enabled", "expect_disabled", "expect_value",
     # Verification of state changes, relative to the element's text when the case opened its screen:
@@ -116,7 +128,7 @@ class TestStep(BaseModel):
     screen_id: str | None = None
     value: str | None = None  # literal, non-sensitive input or expected text
     secret_env: str | None = None  # env var name for credentials (never a literal)
-    other: str | None = None  # expect_order: the text that must come after `value`
+    other: str | None = None  # expect_order: the text that must come after `value`; drag: the target element id
 
 
 Category = Literal[
@@ -160,6 +172,10 @@ class TestCase(TestCaseDraft):
     verification_level: str = ""  # presence | state | interaction | navigation | outcome
     verifies: list[str] = Field(default_factory=list)  # the concrete checks a pass relies on
     trace: list[str] = Field(default_factory=list)  # screen / element ids the case depends on
+    # manual: a control exploration saw but AutoTest will not use (job, payment, existing data...). Listed for a
+    # tester, never executed, never counted as passed or failed. Set at generation only; not editable.
+    automation: Literal["automated", "manual"] = "automated"
+    manual_reason: str = ""
 
 
 class RunStage(str, Enum):

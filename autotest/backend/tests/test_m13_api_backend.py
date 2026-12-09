@@ -57,7 +57,7 @@ def test_unexpected_errors_do_not_leak_internals(main, monkeypatch):
         raise RuntimeError("secret path /etc/shadow")
 
     monkeypatch.setattr(main.store, "list_runs", boom)
-    r = TestClient(main.app, raise_server_exceptions=False).get("/api/runs")
+    r = TestClient(main.app, raise_server_exceptions=False, client=("127.0.0.1", 50000)).get("/api/runs")
     assert r.status_code == 500 and "shadow" not in r.text and r.json()["error"]["request_id"]
 
 

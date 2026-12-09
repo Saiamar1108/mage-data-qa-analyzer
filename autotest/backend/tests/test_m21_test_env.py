@@ -139,9 +139,14 @@ def test_exploration_observes_the_lifecycle_and_leaves_existing_data(explored):
     assert state["jobs_run"] == 0
 
 
+def _core(drafts):
+    """The create/edit/delete cases (invalid saves: test_m24; create variants and details pages: test_m25)."""
+    return [d for d in drafts if all(s.value in (None, "create", "edit", "delete") for s in d[1].steps)]
+
+
 def test_cases_come_only_from_observed_stages(explored):
     _origin_, screens, _ = explored
-    cases, rejected = accept_drafts(lifecycle.cases(screens), screens)
+    cases, rejected = accept_drafts(_core(lifecycle.cases(screens)), screens)
     assert not rejected and len(cases) == 2
     assert all(c.requires_writes and c.verification_level == "outcome" for c in cases)
     sid = cases[0].screen_id
@@ -167,7 +172,7 @@ def test_cases_come_only_from_observed_stages(explored):
 
 
 def _approved(screens):
-    cases, _ = accept_drafts(lifecycle.cases(screens), screens)
+    cases, _ = accept_drafts(_core(lifecycle.cases(screens)), screens)
     for c in cases:
         c.status = ReviewStatus.APPROVED
     return cases

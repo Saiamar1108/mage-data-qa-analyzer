@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { errorMessage } from './api'
 import type { Element, Screen } from './api'
-import { describeStep, duration, hostOf, outcomeOrder, parsePaths, parseRoute, pct, relativeTime, routeHref, countsFromResults, isLegacy, latestByTarget, notRunCount, runHealth } from './logic'
+import { describeStep, duration, hostOf, outcomeOrder, parsePaths, parseRoute, pct, relativeTime, routeHref, countsFromResults, isLegacy, latestByTarget, notRunCount, runHealth, gapRows, infraHealth } from './logic'
 
 const el = (id: string, label: string, extra: Partial<Element> = {}): Element => ({
   id, kind: 'button', label, locator: { strategy: 'role', value: label }, required: false, options: [],
@@ -40,6 +40,30 @@ describe('describeStep', () => {
     expect(describeStep({ action: 'goto', screen_id: 'S05' }, els, screens)).toContain('after its setup action')
     expect(describeStep({ action: 'fill', element_id: 'S02-E01', secret_env: 'AUTOTEST_PASSWORD' }, els, screens))
       .toContain('$AUTOTEST_PASSWORD')
+  })
+  it('describes a create variant with what its row showed, and the details page', () => {
+    const lc = { list_path: '/admin/projects.html', created: true, edit: null, delete: { name: 'Delete' },
+      left_behind: [], blocked: [], details: { role: 'link', name: '{name}' }, creations: [
+        { id: 'c3', kind: 'option' as const, field_id: 'S09-E04', overrides: { 'S09-E04': 'Paused' },
+          row_shows: ['Paused'], row_hides: [], details_shows: ['Paused'], details_hides: [], outcome: 'listed' }] }
+    const sc = new Map([['S09', screen('S09', '/admin/projects.html', {
+      lifecycle: lc, elements: [el('S09-E04', 'Status')] })]])
+    expect(describeStep({ action: 'lifecycle', screen_id: 'S09', value: 'create:c3' }, els, sc))
+      .toBe('Add a record named autotest-… with Status "Paused", then expect it on /admin/projects.html; ' +
+        'its row shows "Paused"')
+    expect(describeStep({ action: 'lifecycle', screen_id: 'S09', value: 'details' }, els, sc))
+      .toContain("Open that record's page")
+  })
+  it('describes an invalid save with the message the application showed', () => {
+    const lc = { list_path: '/admin/projects.html', created: true, edit: null, delete: { name: 'Delete' },
+      left_behind: [], blocked: [], validation: [
+        { id: 'v1', kind: 'duplicate' as const, field_id: 'S09-E01', value: '{name}', outcome: 'rejected' as const,
+          message: '{name} already exists.' }] }
+    const sc = new Map([['S09', screen('S09', '/admin/projects.html', {
+      lifecycle: lc, elements: [el('S09-E01', 'Project name')] })]])
+    expect(describeStep({ action: 'lifecycle', screen_id: 'S09', value: 'reject:v1' }, els, sc))
+      .toBe('Save the form with a second record with the same Project name, then expect "autotest-… already ' +
+        'exists." and the first record still shown once on /admin/projects.html')
   })
 })
 
@@ -122,5 +146,37 @@ describe('honest metrics', () => {
     expect(runHealth(run(1, 'http://a.test', { total: 4, passed: 4 }))).toBe('warning')  // legacy
     expect(runHealth(run(1, 'http://a.test', null))).toBe('neutral')
     expect(runHealth(run(1, 'http://a.test', null, 'failed'))).toBe('danger')
+  })
+})
+
+describe('gapRows', () => {
+  it('lists only kinds that left something out, with exact totals and formatted examples', () => {
+    const rows = gapRows({
+      stopped_by: 'screen_limit',
+      unvisited_pages: { total: 120, items: ['/a', '/b'] },
+      unvisited_searches: { total: 0, items: [] },
+      unprobed_controls: { total: 1, items: [{ path: '/x', controls: 3 }] },
+      unsafe_links: { total: 1, items: [{ path: '/logout', label: 'Log out' }] },
+    })
+    expect(rows.map((r) => r.total)).toEqual([120, 1, 1])
+    expect(rows[0].examples).toEqual(['/a', '/b'])
+    expect(rows[1].examples).toEqual(['/x (3 controls)'])
+    expect(rows[2].examples).toEqual(['/logout (Log out)'])
+  })
+  it('returns nothing for older runs without a record', () => {
+    expect(gapRows(undefined)).toEqual([])
+    expect(gapRows({})).toEqual([])
+  })
+})
+
+describe('infraHealth', () => {
+  const check = (status: 'ok' | 'warning' | 'failed' | 'not_checked') => ({ name: 'x', status, detail: '' })
+  const base = { target: 't', checked_at: '', not_checked: [] }
+  it('takes the worst result and counts failing APIs as warnings', () => {
+    expect(infraHealth(undefined)).toBe('neutral')
+    expect(infraHealth({ ...base, checks: [check('ok'), check('not_checked')] })).toBe('success')
+    expect(infraHealth({ ...base, checks: [check('ok'), check('warning')] })).toBe('warning')
+    expect(infraHealth({ ...base, checks: [check('warning'), check('failed')] })).toBe('danger')
+    expect(infraHealth({ ...base, checks: [check('ok')], apis: { endpoints: [], total_calls: 3, with_errors: 1, slow: 0 } })).toBe('warning')
   })
 })

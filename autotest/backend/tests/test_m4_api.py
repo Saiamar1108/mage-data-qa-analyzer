@@ -47,7 +47,10 @@ def test_full_workflow_through_api(client, demo_url):
     assert client.post(f"/api/runs/{run['id']}/execute").status_code == 202
     run = _wait(client, run["id"], {"completed", "failed"})
     assert run["stage"] == "completed", run["error"]
-    assert run["summary"]["total"] == len(run["test_cases"]) - 1
+    # manual cases (e.g. the logout link) are listed for a tester and never executed
+    automated = [c for c in run["test_cases"] if c.get("automation", "automated") == "automated"]
+    assert run["summary"]["total"] == len(automated) - 1
+    assert run["summary"]["manual"]["approved"] == len(run["test_cases"]) - len(automated)
     assert reject_id not in {r["test_case_id"] for r in run["results"]}
     assert "def test_TC_001" in client.get(f"/api/runs/{run['id']}/script").text
     report = client.get(f"/files/runs/{run['id']}/report.html")

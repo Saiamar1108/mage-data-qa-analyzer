@@ -13,8 +13,9 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Callable
 
-from . import logclass
+from . import logclass, masking
 from .egress import EgressProxy
 from .jobs import JobCancelled
 from .models import TestCase, TestResult
@@ -133,29 +134,38 @@ def clean_previous_outputs(suite_dir: Path) -> None:
 
 def _run_pytest(suite_dir: Path, attempt: int, selected: list[str] | None, env: dict[str, str],
                 timeout_s: int, cancel: threading.Event | None = None,
-                egress_origin: str | None = None) -> tuple[dict[str, tuple[str, float, str]], str]:
-    """Run one pytest attempt. With `egress_origin`, the browsers connect only through an egress proxy for that
-    target; refused connections are written to egress-attempt-N.json."""
+                egress_origin: str | None = None, tag: str = "",
+                deadline: float | None = None) -> tuple[dict[str, tuple[str, float, str]], str]:
+    """Run one pytest process. With `egress_origin`, its browsers connect only through an egress proxy of its own
+    for that target; refused connections are written to egress-attempt-N<tag>.json. `tag` names the files of one
+    of several processes of the same attempt; `deadline` (monotonic) is the attempt's shared time limit."""
     if not egress_origin:
-        return _run_pytest_inner(suite_dir, attempt, selected, env, timeout_s, cancel)
+        return _run_pytest_inner(suite_dir, attempt, selected, env, timeout_s, cancel, tag, deadline)
     proxy = EgressProxy.for_origin(egress_origin)
     try:
         with proxy:
             return _run_pytest_inner(suite_dir, attempt, selected, {**env, "AUTOTEST_PROXY": proxy.url}, timeout_s,
-                                     cancel)
+                                     cancel, tag, deadline)
     finally:
-        (suite_dir / f"egress-attempt-{attempt}.json").write_text(json.dumps(
+        (suite_dir / f"egress-attempt-{attempt}{tag}.json").write_text(json.dumps(
             [{"at": b.at, "host": b.host, "port": b.port, "reason": b.reason} for b in proxy.blocked]))
 
 
 def _run_pytest_inner(suite_dir: Path, attempt: int, selected: list[str] | None, env: dict[str, str],
-                      timeout_s: int, cancel: threading.Event | None) -> tuple[dict[str, tuple[str, float, str]], str]:
-    junit = suite_dir / f"junit-attempt-{attempt}.xml"
-    jsonl = suite_dir / f"results-attempt-{attempt}.jsonl"
-    env = {**env, "AUTOTEST_RESULTS_FILE": str(jsonl)}
+                      timeout_s: int, cancel: threading.Event | None, tag: str = "",
+                      deadline: float | None = None) -> tuple[dict[str, tuple[str, float, str]], str]:
+    junit = suite_dir / f"junit-attempt-{attempt}{tag}.xml"
+    jsonl = suite_dir / f"results-attempt-{attempt}{tag}.jsonl"
+    env = {**env, "AUTOTEST_RESULTS_FILE": str(jsonl), "AUTOTEST_ENV_FILE": f"environment{tag}.json"}
+    deadline = time.monotonic() + timeout_s if deadline is None else deadline
+    not_run = (f"Not run: the suite time limit ({timeout_s}s) was reached before this test finished. "
+               "Nothing was verified (suite timed out).")
+    if time.monotonic() >= deadline:  # earlier workers of this attempt used the whole limit
+        return ({name: ("error", 0.0, not_run) for name in selected or _test_names(suite_dir)},
+                f"Execution timed out after {timeout_s}s before these tests started.\n")
     targets = [f"test_generated.py::{name}" for name in selected] if selected else [str(suite_dir)]
     cmd = [sys.executable, "-m", "pytest", *targets, "-c", str(suite_dir / "pytest.ini"),
-           "--rootdir", str(suite_dir), f"--junitxml={junit}", "-q", "-rfEs", "--tb=short"]
+           "--rootdir", str(suite_dir), f"--junitxml={junit}", "-q", "-rfEs", "--tb=short", "-p", "no:cacheprovider"]
     # A new session makes pytest the leader of its own process group, so a timeout or a cancellation can
     # stop the browsers it launched instead of leaving them running.
     proc = subprocess.Popen(cmd, cwd=suite_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -163,7 +173,6 @@ def _run_pytest_inner(suite_dir: Path, attempt: int, selected: list[str] | None,
     chunks: list[str] = []
     reader = threading.Thread(target=lambda: chunks.append(proc.stdout.read()), daemon=True)
     reader.start()
-    deadline = time.monotonic() + timeout_s
     stopped = None
     while proc.poll() is None:
         if cancel is not None and cancel.is_set():
@@ -182,11 +191,70 @@ def _run_pytest_inner(suite_dir: Path, attempt: int, selected: list[str] | None,
         output = f"Execution timed out after {timeout_s}s; the test processes were stopped.\n{output}"
     parsed = parse_junit(junit) if junit.exists() and not stopped else parse_results_jsonl(jsonl)
     if stopped == "timeout":
-        not_run = (f"Not run: the suite time limit ({timeout_s}s) was reached before this test finished. "
-                   "Nothing was verified (suite timed out).")
         for name in selected or _test_names(suite_dir):
             parsed.setdefault(name, ("error", 0.0, not_run))
     return parsed, output
+
+
+# A pytest process and its browser take about a second to start: a worker gets at least this many tests.
+MIN_TESTS_PER_WORKER = 4
+
+
+def plan_processes(batch: list[str], writing: set[str], workers: int) -> tuple[list[list[str]], list[str]]:
+    """Split one attempt's tests into parallel groups of read-only tests and one serial group of tests that change
+    data. Tests that change data never run beside other tests: a read-only test could otherwise see a record
+    another test is creating, and two tests editing records at once could disturb each other."""
+    reads = [n for n in batch if n not in writing]
+    writes = [n for n in batch if n in writing]
+    count = max(1, min(workers, -(-len(reads) // MIN_TESTS_PER_WORKER))) if reads else 0
+    groups = [reads[i::count] for i in range(count)]  # round robin: slow screens spread over the workers
+    return groups, writes
+
+
+def _run_attempt(suite_dir: Path, attempt: int, batch: list[str], whole: bool, writing: set[str], workers: int,
+                 env: dict[str, str], timeout_s: int, cancel: threading.Event | None,
+                 egress_origin: str | None) -> tuple[dict[str, tuple[str, float, str]], str, dict[str, str]]:
+    """Run one attempt: read-only tests in up to `workers` parallel processes, then the tests that change data
+    one at a time, within one shared time limit. Returns (results, output, test name -> file tag)."""
+    groups, writes = plan_processes(batch, writing, max(1, workers))
+    deadline = time.monotonic() + timeout_s
+    if len(groups) + bool(writes) == 1:  # one process: the plain file names, as before
+        selected = None if whole else (groups[0] if groups else writes)
+        parsed, output = _run_pytest(suite_dir, attempt, selected, env, timeout_s, cancel, egress_origin, "",
+                                     deadline)
+        return parsed, output, {}
+    parsed: dict[str, tuple[str, float, str]] = {}
+    outputs: list[str] = []
+    tags: dict[str, str] = {}
+    if groups:
+        found: list = [None] * len(groups)
+
+        def work(i: int) -> None:
+            try:
+                found[i] = _run_pytest(suite_dir, attempt, groups[i], env, timeout_s, cancel, egress_origin,
+                                       f"-w{i + 1}", deadline)
+            except BaseException as exc:  # noqa: BLE001 - re-raised below, in the caller's thread
+                found[i] = exc
+
+        threads = [threading.Thread(target=work, args=(i,), daemon=True) for i in range(len(groups))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        errors = [f for f in found if isinstance(f, BaseException)]
+        if errors:
+            raise next((e for e in errors if isinstance(e, JobCancelled)), errors[0])
+        for i, (part, out) in enumerate(found):
+            parsed.update(part)
+            outputs.append(f"----- worker {i + 1} of {len(groups)}: {len(groups[i])} read-only tests, in parallel "
+                           f"-----\n{out}")
+            tags.update({name: f"-w{i + 1}" for name in groups[i]})
+    if writes:
+        part, out = _run_pytest(suite_dir, attempt, writes, env, timeout_s, cancel, egress_origin, "-writes", deadline)
+        parsed.update(part)
+        outputs.append(f"----- {len(writes)} tests that change data, one at a time -----\n{out}")
+        tags.update({name: "-writes" for name in writes})
+    return parsed, "\n".join(outputs), tags
 
 
 def _suite_origin(suite_dir: Path) -> str | None:
@@ -195,8 +263,8 @@ def _suite_origin(suite_dir: Path) -> str | None:
     return m.group(1) if m else None
 
 
-def _egress_events(suite_dir: Path, attempt: int) -> list[dict]:
-    f = suite_dir / f"egress-attempt-{attempt}.json"
+def _egress_events(suite_dir: Path, attempt: int, tag: str = "") -> list[dict]:
+    f = suite_dir / f"egress-attempt-{attempt}{tag}.json"
     try:
         return json.loads(f.read_text()) if f.exists() else []
     except ValueError:
@@ -221,6 +289,48 @@ def _test_names(suite_dir: Path) -> list[str]:
     return re.findall(r"^def (test_\w+)\(", source.read_text(), re.M) if source.exists() else []
 
 
+def _secret_values(suite_dir: Path, env: dict[str, str]) -> list[str]:
+    source = suite_dir / "test_generated.py"
+    names = set(re.findall(r"secret\(['\"](\w+)['\"]\)", source.read_text())) if source.exists() else set()
+    return masking.usable(v for k, v in env.items() if k.startswith("AUTOTEST_CRED_") or k in names)
+
+
+_TEXT_EVIDENCE = {".xml", ".jsonl", ".json", ".txt", ".html", ".log"}
+
+
+def _scrub_files(suite_dir: Path, secrets: list[str]) -> None:
+    """Second line of defence: the run directory is served to the dashboard, so no text file in it may keep a
+    secret value (JUnit XML carries pytest's failure text unfiltered)."""
+    if not secrets:
+        return
+    for path in suite_dir.rglob("*"):
+        if path.suffix not in _TEXT_EVIDENCE or not path.is_file():
+            continue
+        try:
+            text = path.read_text()
+        except (OSError, UnicodeDecodeError):
+            continue
+        clean = masking.scrub(text, secrets)
+        if clean != text:
+            path.write_text(clean)
+
+
+def _merge_environment(suite_dir: Path) -> None:
+    """The first attempt's browser settings, with the browser launches of all its processes added up."""
+    found = []
+    for f in sorted((suite_dir / "artifacts" / "attempt-1").glob("environment*.json")):
+        try:
+            found.append(json.loads(f.read_text()))
+        except ValueError:
+            continue
+    if not found:
+        return
+    env = {**found[0], "processes": len(found)}
+    if any("browser_launches" in e for e in found):
+        env["browser_launches"] = sum(e.get("browser_launches", 0) for e in found)
+    (suite_dir / "environment.json").write_text(json.dumps(env))
+
+
 def _evidence(suite_dir: Path, attempt: int, case_id: str) -> dict:
     folder = suite_dir / "artifacts" / f"attempt-{attempt}"
     log_file = folder / f"{case_id}.json"
@@ -228,6 +338,9 @@ def _evidence(suite_dir: Path, attempt: int, case_id: str) -> dict:
     rel = lambda p: f"tests/artifacts/attempt-{attempt}/{p.name}" if p.exists() else None  # noqa: E731
     return {"log": log, "screenshot": rel(folder / f"{case_id}.png"), "trace": rel(folder / f"{case_id}.zip"),
             "dom": rel(folder / f"{case_id}.html")}
+
+
+MAX_RELOGINS = 2  # sign-ins again per execution when tests find the session expired
 
 
 def execute(
@@ -243,8 +356,13 @@ def execute(
     origin: str = "",
     script_index: dict[str, int] | None = None,
     cancel: threading.Event | None = None,
+    workers: int = 1,
+    refresh_session: Callable[[], bool] | None = None,
 ) -> tuple[list[TestResult], str]:
     """Run all cases, then re-run only transient failures (default 1 retry, AUTOTEST_RETRIES).
+
+    With `workers` > 1 the read-only tests of an attempt run in that many parallel processes (each with its own
+    browser and egress guard); tests that change data always run afterwards, one at a time.
 
     Outcomes are never optimistic:
     * a case that needs server writes is not run in read-only mode and is reported 'blocked';
@@ -253,6 +371,10 @@ def execute(
     * a bot challenge makes the case 'blocked';
     * a case that fails and later passes is passed + flaky.
     Every attempt keeps its own screenshot, log and (for failures) Playwright trace under artifacts/attempt-N/.
+
+    Tests that land on the login page are blocked as "session expired". With `refresh_session` (the session has
+    a saved credential) AutoTest signs in again, rewrites the session file and re-runs just those tests, at most
+    MAX_RELOGINS times; a test that still finds itself signed out stays blocked, never passed.
     """
     retries = int(os.getenv("AUTOTEST_RETRIES", "1")) if max_retries is None else max_retries
     clean_previous_outputs(suite_dir)
@@ -265,15 +387,20 @@ def execute(
     not_run = {c.id for c in cases
                if (c.id in lifecycle_ids and not test_env) or (c.requires_writes and not (write_scope or test_env))}
     runnable = [c for c in cases if c.id not in not_run]
+    writing = {names[c.id] for c in runnable if c.id in lifecycle_ids or c.requires_writes}
     selected: list[str] | None = [names[c.id] for c in runnable] if not_run else None
-    for attempt in range(1, retries + 2):
+    last_attempt, relogins, attempt = retries + 1, 0, 0
+    while attempt < last_attempt:
+        attempt += 1
         if selected == []:
             break
         artifacts = suite_dir / "artifacts" / f"attempt-{attempt}"
         artifacts.mkdir(parents=True, exist_ok=True)
         env = {**_child_env(artifacts, action_timeout_ms, nav_timeout_ms, write_scope, write_mode), **(extra_env or {})}
-        parsed, output = _run_pytest(suite_dir, attempt, selected, env, timeout_s, cancel, egress_origin)
-        egress = _egress_events(suite_dir, attempt)
+        batch = selected if selected is not None else [names[c.id] for c in runnable]
+        parsed, output, tags = _run_attempt(suite_dir, attempt, batch, selected is None, writing, workers, env,
+                                            timeout_s, cancel, egress_origin)
+        egress = {tag: _egress_events(suite_dir, attempt, tag) for tag in {"", *tags.values()}}
         retrying = attempt > 1
         outputs.append(f"===== attempt {attempt}" + (f" (retrying {len(selected)} transient failures)"
                                                       if retrying else "") + f" =====\n{output}")
@@ -282,7 +409,7 @@ def execute(
                 continue
             outcome, seconds, message = parsed.get(names[case.id], ("error", 0.0, "Test did not run (see pytest output)."))
             evidence = _evidence(suite_dir, attempt, case.id)
-            refused = _attach_egress(evidence["log"], egress)
+            refused = _attach_egress(evidence["log"], egress[tags.get(names[case.id], "")])
             if evidence["log"].get("crashed") and outcome in ("failed", "error"):
                 message = f"AUTOTEST_BROWSER_CRASH: the browser page crashed during the test. {message}".strip()
             writes = logclass.app_writes_blocked(evidence["log"])
@@ -311,25 +438,33 @@ def execute(
                     if history[c.id] and history[c.id][-1]["outcome"] in ("failed", "error")
                     and is_transient(history[c.id][-1]["message"])
                     and not history[c.id][-1]["message"].startswith("Not run:")]  # the suite limit was spent
+        expired = [names[c.id] for c in runnable if history[c.id] and history[c.id][-1]["outcome"] == "blocked"
+                   and "AUTOTEST_BLOCKED[session_expired]" in (history[c.id][-1]["message"] or "")
+                   and (selected is None or names[c.id] not in selected)]
+        if expired and refresh_session and relogins < MAX_RELOGINS:
+            relogins += 1
+            renewed = refresh_session()
+            outputs.append(f"===== the session expired during {len(expired)} test(s); signing in again with the "
+                           f"saved credential {'worked' if renewed else 'FAILED'} =====")
+            if renewed:
+                selected = [*(selected or []), *expired]
+                last_attempt += 1  # this extra attempt is for the re-signed-in tests, not a retry
         if not selected:
             break
-    # Values of saved credentials (AUTOTEST_CRED_*) never reach the output, messages or the report.
-    secrets = sorted((v for k, v in (extra_env or {}).items() if k.startswith("AUTOTEST_CRED_") and len(v) >= 3),
-                     key=len, reverse=True)
+    # Values of saved credentials (AUTOTEST_CRED_*) and of every variable the tests read with secret() never
+    # reach the output, messages or the report (also not URL-encoded or JSON-escaped).
+    secrets = _secret_values(suite_dir, {**_child_env(suite_dir, 0, 0), **(extra_env or {})})
 
     def scrub(text: str) -> str:
-        for value in secrets:
-            text = text.replace(value, "[REDACTED]")
-        return text
+        return masking.scrub(text, secrets)
 
     output = scrub("\n".join(outputs) or "No test was run.")
     for attempts in history.values():
         for a in attempts:
             a["message"] = scrub(a.get("message") or "")
     (suite_dir / "pytest_output.txt").write_text(output)
-    env_file = suite_dir / "artifacts" / "attempt-1" / "environment.json"
-    if env_file.exists():
-        shutil.copyfile(env_file, suite_dir / "environment.json")
+    _scrub_files(suite_dir, secrets)
+    _merge_environment(suite_dir)
 
     results: list[TestResult] = []
     for case in cases:

@@ -127,8 +127,8 @@ export const LEVEL: Record<Level, { label: string; hint: string; tone: Tone }> =
   outcome: { label: 'outcome', tone: 'accent', hint: 'A pass shows a business result or state change was verified.' },
 }
 
-export function LevelBadge({ level }: { level?: Level | '' }) {
-  if (!level) return null
+export function LevelBadge({ level }: { level?: Level | 'manual' | '' }) {
+  if (!level || level === 'manual') return null
   const l = LEVEL[level]
   return <Badge tone={l.tone} title={`What a pass proves: ${l.hint}`}>proves: {l.label}</Badge>
 }

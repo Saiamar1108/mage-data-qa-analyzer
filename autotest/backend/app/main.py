@@ -1,13 +1,15 @@
 """FastAPI application: REST API for the dashboard + run artifacts.
 
-There is no authentication: the API is meant for a single trusted user on a local machine or a private
-network (see docs/ENGINEERING_PLAN.md, Phase 4). Errors always have the shape
+There is no authentication: the API answers only client addresses inside AUTOTEST_ALLOWED_CLIENTS (internal
+ranges only; default this machine), see app/netaccess.py and docs/ENGINEERING_PLAN.md, Phase 7g. Errors always have the shape
 ``{"error": {"code", "message", "details"?, "request_id"}}``; state-changing actions are written to the
 audit log.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import re
@@ -19,8 +21,10 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -30,6 +34,7 @@ from .config import get_settings
 from .db import AuditLog, Store
 from .jobs import QueueFull, RunBusy
 from .logs import configure_logging, request_id_var
+from .netaccess import ClientPolicy
 from .models import Category, ReviewStatus, TestCase, TestStep
 from .pipeline import Pipeline
 from .quality import enrich
@@ -43,6 +48,7 @@ configure_logging()
 log = logging.getLogger("autotest.api")
 
 settings = get_settings()
+CLIENTS = ClientPolicy.from_env()  # a public range in the settings stops the server here, before it listens
 DB_PATH = settings.data_dir / "autotest.sqlite3"
 store = Store(DB_PATH)  # applies pending migrations
 audit = AuditLog(DB_PATH)
@@ -96,6 +102,10 @@ def _host_name(host_header: str) -> str:
 
 
 def _request_refusal(request: Request) -> str | None:
+    refused = CLIENTS.refusal(request.client.host if request.client else None,
+                              request.headers.get("x-forwarded-for"))
+    if refused:
+        return refused
     host = request.headers.get("host", "")
     if _host_name(host) not in ALLOWED_HOSTS:
         return "Host not allowed (set AUTOTEST_ALLOWED_HOSTS to serve AutoTest under another name)."
@@ -178,7 +188,8 @@ async def _request_context(request: Request, call_next):
 
 
 def _ip(request: Request) -> str:
-    return request.client.host if request.client else "?"
+    ip = CLIENTS.client_address(request.client.host if request.client else None, request.headers.get("x-forwarded-for"))
+    return str(ip) if ip else "?"
 
 
 def _audit(request: Request, action: str, **kw) -> None:
@@ -337,12 +348,18 @@ def create_run(body: NewRun, request: Request):
 
 
 @app.get("/api/runs/{run_id}")
-def get_run(run_id: int):
+def get_run(run_id: int, request: Request):
+    """The whole run. The page asks every 1.5 s while a run is active; when nothing changed since its last copy
+    (same version, same job state) it gets 304 Not Modified instead of a rebuilt response of several MB."""
     run = _run_or_404(run_id)
+    tag = 'W/"' + hashlib.sha256(json.dumps([run.get("version"), run["job"]], default=str).encode()).hexdigest()[:24] + '"'
+    headers = {"ETag": tag, "Cache-Control": "no-cache"}  # the browser always asks; the answer may be 304
+    if tag in [t.strip() for t in (request.headers.get("if-none-match") or "").split(",")]:
+        return Response(status_code=304, headers=headers)
     run["screens"] = [s.model_dump(exclude={"aria_snapshot"}) for s in store.get_screens(run_id)]
     run["test_cases"] = [c.model_dump() for c in store.get_test_cases(run_id)]
     run["results"] = [r.model_dump() for r in store.get_results(run_id)]
-    return run
+    return JSONResponse(jsonable_encoder(run), headers=headers)
 
 
 # ---- forms that need connection details (field names and credential ids only, never values) --------
@@ -405,12 +422,12 @@ def bulk_status(run_id: int, body: BulkStatus, request: Request):
     run = _run_or_404(run_id)
     if run["busy"]:
         fail(409, "Run is busy; wait until it finishes.")
-    changed = 0
-    for case in store.get_test_cases(run_id):
-        if body.ids is None or case.id in body.ids:
-            case.status = body.status
-            store.upsert_test_case(run_id, case)
-            changed += 1
+    wanted = None if body.ids is None else set(body.ids)
+    chosen = [c for c in store.get_test_cases(run_id) if wanted is None or c.id in wanted]
+    for case in chosen:
+        case.status = body.status
+    store.upsert_test_cases(run_id, chosen)  # one transaction for hundreds of cases
+    changed = len(chosen)
     _audit(request, "case_status", target=f"run:{run_id}",
            detail={"status": body.status.value, "changed": changed})
     return {"changed": changed}
@@ -647,3 +664,11 @@ def delete_session(session_id: str, request: Request):
     sessions.delete(session_id)
     _audit(request, "session_delete", target=f"session:{session_id}")
     return {"ok": True}
+
+
+# ---- the dashboard itself (server deployment) ------------------------------------------------------
+# On a server, build the UI once (npm run build) and let the API serve it: one port, so the client-address
+# check above covers the dashboard too. (The Vite dev server proxies as 127.0.0.1 and is for this machine only.)
+UI_DIST = Path(os.getenv("AUTOTEST_UI_DIST", str(Path(__file__).resolve().parents[2] / "frontend" / "dist")))
+if os.getenv("AUTOTEST_SERVE_UI", "1") != "0" and (UI_DIST / "index.html").is_file():
+    app.mount("/", StaticFiles(directory=UI_DIST, html=True), name="ui")

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 
+from . import samples
 from .models import NEGATIVE_CATEGORIES, Element, Screen, TestCase, TestCaseDraft, TestStep
 from .quality import enrich
 
@@ -19,7 +20,7 @@ SECRET_ENV = re.compile(r"^AUTOTEST_[A-Z0-9_]{2,40}$")
 _FILLABLE = {"input", "textarea"}
 _VALIDATABLE = {"input", "textarea", "select"}
 _CLICKABLE = {"link", "button", "checkbox", "radio"}
-_ACTIONS = {"click", "fill", "select", "check", "reload", "press", "blur"}
+_ACTIONS = {"click", "fill", "select", "check", "reload", "press", "blur", "upload", "drag"}
 PRESS_KEYS = {"End", "Home", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Enter",
               "Escape", "Tab", "Space"}
 _ASSERTIONS = {"expect_visible", "expect_hidden", "expect_text", "expect_url", "expect_invalid", "expect_valid",
@@ -53,13 +54,16 @@ def _text_corpus(screens: list[Screen]) -> str:
 
 
 def state_after(screens: list[Screen], current: str | None, element_id: str, action: str,
-                value: str | None) -> str | None:
-    """The observed state reached from screen `current` by doing `action` (with `value`) on `element_id`."""
-    for s in screens:
-        if (s.kind == "state" and s.parent_id == current and s.entry == [element_id]
-                and s.trigger_action == action and (s.trigger_value or "") == (value or "")):
-            return s.id
-    return None
+                value: str | None, filled: dict[str, str] | None = None) -> str | None:
+    """The observed state reached from screen `current` by doing `action` (with `value`) on `element_id`.
+    A state that exploring reached only after filling fields (a multi-step form's "Next") is reached only when
+    this case filled those fields with the same values; the state needing the most such fields wins."""
+    filled = filled or {}
+    found = [s for s in screens
+             if s.kind == "state" and s.parent_id == current and s.entry == [element_id]
+             and s.trigger_action == action and (s.trigger_value or "") == (value or "")
+             and all(filled.get(k) == v for k, v in s.fills.items())]
+    return max(found, key=lambda s: len(s.fills)).id if found else None
 
 
 def _has_constraint(el: Element, value: str) -> bool:
@@ -185,6 +189,10 @@ def _only_echoes_input(case: TestCaseDraft, elements: dict[str, Element]) -> boo
 
 def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
     screens_by_id = {s.id: s for s in screens}
+    if getattr(case, "automation", "automated") == "manual":  # listed for a tester, never executed
+        from .manual import validate as validate_manual
+
+        return validate_manual(case, screens_by_id)
     if any(st.action == "lifecycle" for st in case.steps):  # test-environment mode: own-record lifecycle
         from .lifecycle import validate as validate_lifecycle
 
@@ -213,10 +221,16 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
     # click did nothing, so such a check is not evidence of the outcome.
     last_click: tuple[Element, str | None] | None = None
     visited: set[str] = set()  # screens this case has been on
+    fill_base: str | None = None  # the screen a run of fill/select/check steps started on
     for n, step in enumerate(case.steps, 1):
         where = f"Step {n} ({step.action})"
         if current:
             visited.add(current)
+        if step.action in ("fill", "select", "check", "blur"):
+            fill_base = current if fill_base is None else fill_base
+            fill_base_before = None
+        else:
+            fill_base_before, fill_base = fill_base, None
         if step.value is not None and len(step.value) > MAX_VALUE_LEN:
             issues.append(f"{where}: value too long.")
         if step.action in _ASSERTIONS:
@@ -298,9 +312,18 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
         # A state is the same page with something opened: a control of that page may be used again there,
         # but only where exploration observed what doing so leads to (e.g. a second click that collapses).
         observed_next = state_after(screens, current, el.id, step.action,
-                                    None if step.action == "click" else step.value) \
+                                    None if step.action == "click" else
+                                    step.other if step.action == "drag" else step.value) \
             if step.action in _ACTIONS and current not in (None, UNKNOWN) else None
-        on_screen = current not in (None, UNKNOWN) and (el.id.startswith(current + "-") or bool(observed_next))
+        # Fields filled in a row and then a button: exploring did exactly that on the screen where the filling
+        # began (a multi-step form's "Next"), even if one of the fills showed something on its own meanwhile.
+        base = fill_base_before or current
+        after_fills = state_after(screens, base, el.id, "click", None, last_fill) \
+            if step.action == "click" and base not in (None, UNKNOWN) and last_fill else None
+        if after_fills and not screens_by_id[after_fills].fills:
+            after_fills = None
+        on_screen = current not in (None, UNKNOWN) and (el.id.startswith(current + "-") or bool(observed_next)) \
+            or bool(after_fills)
         if not on_screen and not el.global_nav:
             if current is None:
                 issues.append(f"{where}: the screen reached by the previous step was not explored.")
@@ -324,7 +347,9 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
             if el.writes:
                 wrote = True
                 pending_write = f"'{el.label}'"
-            if observed_next and not el.id.startswith((current or "") + "-"):
+            if after_fills:
+                current = after_fills  # e.g. the next step of a form, reached with the values this case entered
+            elif observed_next and not el.id.startswith((current or "") + "-"):
                 current = observed_next
             elif el.kind == "button" and el.form_method == "get" and el.form_action:
                 current = _after_get_form(el, screens, last_fill, elements)
@@ -372,6 +397,23 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
                 issues.append(f"{where}: '{el.label}' cannot lose focus as a field.")
             else:
                 current = state_after(screens, current, el.id, "fill", last_fill.get(el.id)) or current
+        elif step.action == "drag":
+            target = elements.get(step.other or "")
+            if el.kind != "draggable" or not target or target.kind != "draggable":
+                issues.append(f"{where}: drag needs two draggable items of the same list.")
+            elif target.drag_group != el.drag_group or target.id.split("-")[0] != el.id.split("-")[0]:
+                issues.append(f"{where}: '{el.label}' and '{target.label}' are not in the same list.")
+            else:
+                current = state_after(screens, current, el.id, "drag", target.id) or current
+        elif step.action == "upload":
+            if el.kind != "file":
+                issues.append(f"{where}: '{el.label}' is not a file field.")
+            elif not samples.known(step.value):
+                issues.append(f"{where}: upload takes one of AutoTest's own sample files, not {step.value!r}.")
+            elif el.disabled:
+                issues.append(f"{where}: '{el.label}' was observed disabled.")
+            else:
+                current = state_after(screens, current, el.id, "upload", step.value) or current
         elif step.action == "check":
             if el.kind not in ("checkbox", "radio"):
                 issues.append(f"{where}: '{el.label}' is not a checkbox/radio.")
@@ -442,6 +484,8 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
         # Otherwise expect_visible never verifies a write: the element was already there before the action.
         if step.action in ("fill", "select") and step.value is not None:
             last_fill[el.id] = step.value
+        elif step.action == "check":
+            last_fill[el.id] = "check"  # how exploring records a ticked box it filled before "Next"
     if _only_echoes_input(case, elements):
         issues.append("The case only reads back the text it typed; that passes for any editable field and "
                       "verifies no behaviour (check validity, a result page or a length/range limit instead).")
@@ -483,7 +527,8 @@ def intent_key(case: TestCaseDraft, screens: list[Screen]) -> tuple:
             continue
         if s.screen_id:
             sc = screens_by_id.get(s.screen_id)
-            out.append((s.action, sc.template or sc.path if sc else s.screen_id))
+            out.append((s.action, sc.template or sc.path if sc else s.screen_id)
+                       + ((s.value or "",) if s.action == "lifecycle" else ()))  # the stage is what it tests
             continue
         el = elements.get(s.element_id or "")
         out.append((s.action, _element_identity(el) if el else s.element_id, _norm(s.value or ""), s.secret_env))

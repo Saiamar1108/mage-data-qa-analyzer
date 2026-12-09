@@ -30,6 +30,8 @@ class Settings:
     test_timeout_s: int = 90
     max_screens_full: int = 150  # "full coverage" runs: every page first, then every safe control
     explore_time_full_s: int = 1200
+    exec_workers: int = 1  # parallel test processes for read-only tests (tests that change data run one at a time)
+    explore_workers: int = 1  # full coverage: control probes observed side by side
     viewport: tuple[int, int] = (1280, 800)
     locale: str = "en-US"
     timezone: str = "UTC"
@@ -93,5 +95,7 @@ def get_settings() -> Settings:
         exec_timeout_s=int(os.getenv("AUTOTEST_EXEC_TIMEOUT_S", "300")),
         max_screens_full=int(os.getenv("AUTOTEST_MAX_SCREENS_FULL", "150")),
         explore_time_full_s=int(os.getenv("AUTOTEST_EXPLORE_TIME_FULL_S", "1200")),
+        exec_workers=max(1, min(8, int(os.getenv("AUTOTEST_EXEC_WORKERS", str(min(4, os.cpu_count() or 1)))))),
+        explore_workers=max(1, min(8, int(os.getenv("AUTOTEST_EXPLORE_WORKERS", str(min(4, os.cpu_count() or 1)))))),
         **_browser_settings(),
     )

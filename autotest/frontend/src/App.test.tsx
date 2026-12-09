@@ -99,3 +99,33 @@ describe('Run queue state', () => {
     expect(await screen.findByText('Cancelling…')).toBeTruthy()
   })
 })
+
+describe('Manual cases', () => {
+  it('are marked, explained and left out of what runs', async () => {
+    const step = (action: string, extra: Record<string, string> = {}) => ({ action, ...extra })
+    const base = { category: 'functional', priority: '', source: 'heuristic', status: 'approved', screen_id: 'S01' }
+    const run = { id: 8, url: 'http://127.0.0.1:8100/admin/projects.html', stage: 'awaiting_review', message: '',
+      ai_mode: 'heuristic', max_screens: 4, created_at: '2026-12-08T10:00:00+00:00', updated_at: '2026-12-08T10:00:00+00:00',
+      busy: false, job: null, options: { write_mode: 'read_only' }, connections: [], results: [],
+      screens: [{ id: 'S01', url: 'http://127.0.0.1:8100/admin/projects.html', path: '/admin/projects.html', name: 'Projects',
+        elements: [{ id: 'S01-E01', kind: 'link', label: 'Home', locator: { strategy: 'role', value: 'Home' } },
+          { id: 'S01-E02', kind: 'button', label: 'Run nightly cleanup', writes: true, locator: { strategy: 'role', value: 'Run' } }] }],
+      test_cases: [
+        { ...base, id: 'TC-001', title: 'Home link opens the home page', expected_result: 'The home page opens',
+          steps: [step('goto', { screen_id: 'S01' }), step('click', { element_id: 'S01-E01' })], automation: 'automated' },
+        { ...base, id: 'TC-002', title: "Projects: start the job 'Run nightly cleanup'", requires_writes: true,
+          expected_result: 'Not observed by AutoTest (not run: starts a job or bulk action).',
+          steps: [step('goto', { screen_id: 'S01' }), step('click', { element_id: 'S01-E02' })],
+          automation: 'manual', manual_reason: 'Starts a job or bulk action: AutoTest never starts jobs.',
+          verification_level: 'manual' }] }
+    mockFetch({ ...backend, '/api/runs/8': run })
+    window.location.hash = '#/runs/8/cases'
+    render(<App />)
+    expect(await screen.findByText('manual · not automated')).toBeTruthy()
+    expect(screen.getByText('Generate scripts & run 1 tests')).toBeTruthy()  // the manual case is not run
+    expect(screen.getByText(/1 manual \(listed, not run\)/)).toBeTruthy()
+    expect(screen.queryByText(/1 case changes server state/)).toBeNull()  // a manual case is not a blocked write
+    fireEvent.click(screen.getByText("Projects: start the job 'Run nightly cleanup'"))
+    expect(await screen.findByText('Starts a job or bulk action: AutoTest never starts jobs.')).toBeTruthy()
+  })
+})
