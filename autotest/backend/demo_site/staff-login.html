@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Staff sign in | DemoShop</title>
+<link rel="stylesheet" href="/style.css"></head>
+<body><header><nav aria-label="Main">
+<a href="/index.html">Home</a> <a href="/products.html">Products</a> <a href="/contact.html">Contact</a>
+</nav></header><main><h1>Staff sign in</h1>
+<p>Username and password only, no verification code: the login AutoTest can sign in to by itself.
+The demo account is listed in the AutoTest README.</p>
+<form id="staff-login">
+<label for="username">Username</label>
+<input id="username" name="username" required autocomplete="username">
+<label for="password">Password</label>
+<input id="password" name="password" type="password" required minlength="6" autocomplete="current-password">
+<button type="submit">Sign in</button>
+</form>
+<p id="login-msg" role="alert"></p>
+<script>
+document.getElementById("staff-login").addEventListener("submit", e => {
+  e.preventDefault();
+  if (e.target.username.value === "staff" && e.target.password.value === "staff-pass-2026") {
+    localStorage.setItem("staff_session", "t-" + Math.random().toString(36).slice(2));
+    location.href = "/staff.html";
+  } else {
+    document.getElementById("login-msg").textContent = "Invalid username or password.";
+  }
+});
+</script></main>
+<footer>DemoShop is a local test fixture for the AutoTest prototype.</footer></body></html>

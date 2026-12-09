@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Staff area | DemoShop</title>
+<link rel="stylesheet" href="/style.css"><script>if (!localStorage.getItem("staff_session")) location.replace("/staff-login.html");</script></head>
+<body><header><nav aria-label="Main">
+<a href="/index.html">Home</a> <a href="/products.html">Products</a> <a href="/staff.html">Staff area</a>
+</nav></header><main><h1>Staff area</h1>
+<p>Only signed-in staff see this page.</p>
+
+<nav aria-label="Reports">
+  <button type="button" aria-expanded="false" onclick="toggle('r1', this)">Reports</button>
+  <div id="r1" hidden><p>Report groups</p>
+    <button type="button" aria-expanded="false" onclick="toggle('r2', this)">Sales reports</button>
+    <div id="r2" hidden><p>Sales by region</p>
+      <button type="button" aria-expanded="false" onclick="toggle('r3', this)">Show figures</button>
+      <div id="r3" hidden><p>North region: 120 orders</p></div>
+    </div>
+  </div>
+</nav>
+
+<section id="step1">
+  <h2>New stock request, step 1 of 3: Item</h2>
+  <label for="item">Item name</label> <input id="item" required>
+  <label for="category">Category</label>
+  <select id="category"><option value="">Select a category</option><option>Clothing</option><option>Accessories</option></select>
+  <button type="button" onclick="step1()">Next</button>
+  <p id="err1"></p>
+</section>
+<section id="step2" hidden>
+  <h2>Step 2 of 3: Quantity</h2>
+  <label for="qty">Quantity</label> <input id="qty" type="number" min="1" max="500" required>
+  <label for="needed">Needed by</label> <input id="needed" placeholder="dd/mm/yyyy">
+  <button type="button" onclick="step2()">Next</button>
+  <p id="err2"></p>
+</section>
+<section id="step3" hidden>
+  <h2>Step 3 of 3: Check and send</h2>
+  <p id="summary"></p>
+  <button type="button" onclick="fetch('/staff/requests', {method: 'POST'})">Send request</button>
+</section>
+
+<button type="button" onclick="localStorage.removeItem('staff_session');location.href='/staff-login.html'">Sign out</button>
+<script>
+function toggle(id, b) { const d = document.getElementById(id); d.hidden = !d.hidden; b.setAttribute('aria-expanded', !d.hidden); }
+function step1() {
+  const item = document.getElementById('item').value, cat = document.getElementById('category').value;
+  if (!item || !cat) { document.getElementById('err1').textContent = 'Enter an item and choose a category'; return; }
+  document.getElementById('step1').hidden = true; document.getElementById('step2').hidden = false;
+  document.getElementById('summary').textContent = 'Request: ' + item + ' (' + cat + ')';
+}
+function step2() {
+  const q = document.getElementById('qty'), d = document.getElementById('needed').value;
+  if (!q.value || !q.checkValidity() || !/^\d{2}\/\d{2}\/\d{4}$/.test(d)) {
+    document.getElementById('err2').textContent = 'Enter a quantity and a date as dd/mm/yyyy'; return; }
+  document.getElementById('step2').hidden = true; document.getElementById('step3').hidden = false;
+}
+</script></main>
+<footer>DemoShop is a local test fixture for the AutoTest prototype.</footer></body></html>

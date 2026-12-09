@@ -355,6 +355,12 @@ Open http://localhost:5173. To explore DemoShop's members area:
 2. Sign in as `demo` / `demo123` with verification code `246810`, then click **Save session**.
 3. Pick the session when you start a run.
 
+To watch AutoTest sign in by itself (no verification code), use DemoShop's staff login:
+1. Open **Logins & credentials**, add a **Login** credential with login page `http://127.0.0.1:8100/staff-login.html`,
+   username `staff` and password `staff-pass-2026` (demo fixture values), then click **Sign in now**.
+2. Start a run on `http://127.0.0.1:8100/staff.html` with that session and **Full coverage**. The staff area has a
+   three-level Reports menu and a three-step stock request form, so it also shows the multi-step exploring.
+
 Tests (backend 378, including real Playwright crawls, sessions and execution against DemoShop; frontend 22):
 
 ```bash
