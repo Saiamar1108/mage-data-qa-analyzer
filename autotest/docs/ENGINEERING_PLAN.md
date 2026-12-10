@@ -1222,3 +1222,46 @@ Result on the Mage app (run 36, full coverage, Gemini + rules, test-environment 
 * 1 skipped, not passed: a Gemini case needs a test password that was not provided.
 * The Roles panel was created, checked, renamed, deleted and refused as a duplicate; nothing was left behind. The
   Statements panel has no Delete, so only its refused saves are tested.
+
+## Phase 8k — Audit of run 36: passes that proved nothing (built)
+
+A case-by-case audit of the Mage run (all 288 cases, against the saved accessibility trees, screenshots and network
+records) found that every outcome was recorded correctly, but 67 of the 261 passes would also pass if the feature
+were broken, and 8 more proved only part of their title:
+
+| Pattern | Passes | Cause |
+|---|---|---|
+| "navigates to S…" checked the address | 6 | single-page app: the address never changes |
+| "sets 'Username' to 'ADMIN1'" | 23 | the users page was still loading when exploring recorded it; every action tried next "filled in" the user |
+| typed or chose a value, then checked the field exists or has a label | ~25 | the check does not depend on the action (Gemini) |
+| "screen opens" / "filters" with text that was already on the page | 9 | checked against the screen reached, not against the page before the action |
+| "shows '10'", "'29'", "'Save'" | 4 | texts short enough to be found anywhere |
+
+Seven real failures carried titles about something else ("Yes selected by default" failed on a missing label).
+
+Changes:
+* **Validator** (`steps.py`): a check is evidence only if it could fail when the action did nothing. Re-checking any
+  control that was shown (in the same state) before the action, text that was on the page before it, or an address
+  that is the same before and after, is not evidence, for every action (not only clicks). Opening a state counts as
+  the action that opened it, so its checks are compared with the page before. Values that exploration recorded as
+  changed after at least 80 % of the actions tried on a screen (and at least 3) are the screen still loading, not
+  an effect. Loading messages and texts shorter than three characters (or bare numbers under four digits) are not
+  evidence.
+* **Titles** (`quality.claim_issues`): navigation, filtering, options, length limits and "by default" must be backed
+  by a check that can show them; "sensitive"/"masked" cannot be checked and is rejected. Quoted labels are not
+  claims.
+* **Exploration**: after each action it waits until a loading indicator is gone, including an overlay that only
+  says "Loading..." (generated tests' `settle` waits for the same); loading messages and too-short texts are not
+  recorded as effects.
+* **Rules and prompt**: effect cases drop background values and unusable texts; a state's "screen opens" case is
+  only written when its heading is new; Gemini is told which controls keep the address (`opens=`) and that a check
+  must be able to fail.
+* Re-checking run 36's stored cases with the new rules: 59 of the 60 "proves nothing" passes are rejected (the
+  one kept, "shows 'Save'", does show a Save button that was not there before). 61 other cases are rejected too:
+  presence and label checks repeated on states where the same control was already shown (the page's own case keeps
+  them), "by default" titles checked after an action, and cases that also checked "Loading...". The real
+  accessibility findings remain, once per screen, on the page's own cases.
+* Tests: `test_m38_evidence.py`.
+* Limit: the evidence rule compares with what exploration recorded. A control that exploring did not see before the
+  action (outside the element limit, or not yet rendered) still counts as new.
+

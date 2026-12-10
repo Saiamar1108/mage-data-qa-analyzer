@@ -88,9 +88,15 @@ def test_tautological_checks_after_a_click_are_rejected():
     navigates = _draft(G("S01"), TestStep(action="click", element_id="S01-E02"),
                        TestStep(action="expect_url", screen_id="S03"), category="navigation")
     assert validate_case(navigates, screens) == []
-    new_text = _draft(G("S04"), TestStep(action="click", element_id="S04-E01"),
+    # The link itself says 'Grey jacket': finding that text again passes even if the click did nothing (run 36
+    # audit). The address of the page reached is what shows the click worked; the heading then adds content.
+    link_text = _draft(G("S04"), TestStep(action="click", element_id="S04-E01"),
+                       TestStep(action="expect_text", value="Grey jacket"), category="navigation")
+    assert any("did nothing" in i for i in validate_case(link_text, screens))
+    new_page = _draft(G("S04"), TestStep(action="click", element_id="S04-E01"),
+                      TestStep(action="expect_url", screen_id="S02"),
                       TestStep(action="expect_text", value="Grey jacket"), category="navigation")
-    assert not any("did nothing" in i for i in validate_case(new_text, screens))
+    assert not any("did nothing" in i for i in validate_case(new_page, screens))
 
 
 def test_non_numeric_text_in_number_fields_is_rejected():

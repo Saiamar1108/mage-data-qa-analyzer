@@ -48,7 +48,10 @@ The pipeline has one plain orchestrator and no AI agents. AI is used in exactly 
 
 **No false passes.** The validator rejects cases that cannot fail for the right reason:
 - a write with no state check (a count change, a changed or hidden element, a new page or persisted data); `expect_visible` of something that was already there does not count;
-- checks that would also pass if the click did nothing: re-checking the clicked control, or text already on the page;
+- checks that would also pass if the action did nothing: re-checking the control used, any control or text that was already shown before the action (a single-page app keeps most of the page), or the address of a single-page app, which does not change;
+- a value the page was still loading when exploring recorded it (seen after nearly every action tried there), credited to whichever action came next;
+- loading messages ("Loading...") and texts too short to identify anything ("10" is found inside "2010");
+- titles that claim what no check shows: navigation without an address check, filtering without a list check, options, length limits, "by default" after an action, "sensitive"/"masked";
 - assertions on a page that was never observed (after a POST submit, only header/footer elements can be checked);
 - a GET search with a term that the explored results page did not use. This was TC-026 on sauce-demo: the header search is limited to products, so searching a blog title returns nothing;
 - clicks on disabled controls ("Sold out" is checked with `expect_disabled`);
@@ -361,7 +364,7 @@ To watch AutoTest sign in by itself (no verification code), use DemoShop's staff
 2. Start a run on `http://127.0.0.1:8100/staff.html` with that session and **Full coverage**. The staff area has a
    three-level Reports menu and a three-step stock request form, so it also shows the multi-step exploring.
 
-Tests (backend 428, including real Playwright crawls, sessions and execution against DemoShop; frontend 24):
+Tests (backend 440, including real Playwright crawls, sessions and execution against DemoShop; frontend 24):
 
 ```bash
 cd autotest/backend && .venv/bin/python -m pytest -q

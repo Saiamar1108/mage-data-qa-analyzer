@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from . import samples
 from .models import Element, Screen, TestCaseDraft, TestStep
-from .steps import template_sibling
+from .steps import _identity, _norm, _text_corpus, background_values, evidence_text, template_sibling
 
 MAX_CASES_PER_SCREEN = 14
 _COUNTER = re.compile(r"\d+")
@@ -149,8 +149,12 @@ def cases_for_screen(screen: Screen, start_screen_id: str, screens: list[Screen]
                       "The page responds with a success status (< 400).", priority="P", functionality="Error handling",
                       evidence=f"A link to {screen.path} was found; exploration received {screen.error}.")]
 
-    # 1. the screen opens and shows its own heading
+    # 1. the screen opens and shows its own heading (a state's heading counts only if the page did not show it
+    # before the action that opened the state: otherwise the check passes even when nothing opened)
     heading = _main_heading(screen)
+    parent = next((s for s in screens if s.id == screen.parent_id), None) if screen.kind == "state" else None
+    if heading and parent is not None and _norm(heading) in _text_corpus([parent]):
+        heading = ""
     load = [_goto(screen)] + ([TestStep(action="expect_text", value=heading)] if heading else [])
     if len(load) > 1:
         cases.append(_case(f"{name} screen opens", "positive", load,
@@ -627,9 +631,16 @@ def effect_cases(screens: list[Screen]) -> list[tuple[str, TestCaseDraft]]:
             what = f"{'ticking' if el.kind in ('checkbox', 'radio') else 'clicking'} '{el.label}'"
         if parent.kind == "state":  # reached by repeating the actions that showed the parent first
             what = f"{what} (after {_chain_text(parent, by_id)})"
-        checks: list[TestStep] = [TestStep(action="expect_text", value=t) for t in st.appeared[:2]]
+        appeared = [t for t in st.appeared if evidence_text(t)]
+        background = background_values(by_id, parent.id)
+        els = {e.id: e for e in st.elements}
+        changes = {k: v for k, v in st.value_changes.items()
+                   if k in els and (_identity(els[k]), v) not in background}
+        if not (appeared or st.disappeared or changes or st.order):
+            continue
+        checks: list[TestStep] = [TestStep(action="expect_text", value=t) for t in appeared[:2]]
         checks += [TestStep(action="expect_no_text", value=t) for t in st.disappeared[:1]]
-        for eid, v in list(st.value_changes.items())[:1]:
+        for eid, v in list(changes.items())[:1]:
             changed = next((e for e in st.elements if e.id == eid), None)
             if changed and changed.kind in ("input", "textarea", "select"):
                 checks.append(TestStep(action="expect_value", element_id=eid, value=v))
@@ -646,9 +657,9 @@ def effect_cases(screens: list[Screen]) -> list[tuple[str, TestCaseDraft]]:
             category, func = "functional", "Filter & sort"
         else:
             category, func = "state_transition", functionality_for(parent)
-        shown = [f"shows '{t}'" for t in st.appeared[:2]] + [f"hides '{t}'" for t in st.disappeared[:1]] + \
+        shown = [f"shows '{t}'" for t in appeared[:2]] + [f"hides '{t}'" for t in st.disappeared[:1]] + \
             [f"sets '{next((e.label for e in st.elements if e.id == k), k)}' to {v!r}"
-             for k, v in list(st.value_changes.items())[:1]] + \
+             for k, v in list(changes.items())[:1]] + \
             [f"shows '{a}' before '{b}'" for a, b in st.order[:1]]
         title = f"{what[0].upper()}{what[1:]} {' and '.join(shown)}"[:200]
         out.append((parent.id, _case(

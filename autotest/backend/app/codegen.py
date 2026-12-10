@@ -49,10 +49,22 @@ def check_bot_challenge(page):
         blocked("bot_challenge", "The site showed a bot-protection challenge; AutoTest never bypasses it.")
 
 
-LOADING_GONE_JS = """() => ![...document.querySelectorAll(
-  '[aria-busy=true], [class*=skeleton], [class*=shimmer], [class*=placeholder], [class*=spinner], [class*=loading]')]
-  .some(e => {{ const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0
-               && getComputedStyle(e).visibility !== 'hidden'; }})"""
+LOADING_GONE_JS = """() => {{
+  const shown = e => {{ const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0
+                       && getComputedStyle(e).visibility !== 'hidden'; }};
+  if ([...document.querySelectorAll(
+        '[aria-busy=true], [class*=skeleton], [class*=shimmer], [class*=placeholder], [class*=spinner], [class*=loading]')]
+      .some(shown)) return false;
+  // an overlay that only says "Loading..." and has no class to recognise it by
+  const walk = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {{
+    const t = (n.nodeValue || '').trim();
+    if (t.length < 20 && /^(loading|please wait)[.…]*$/i.test(t) && n.parentElement && shown(n.parentElement)
+        && (!n.parentElement.checkVisibility || n.parentElement.checkVisibility({{opacityProperty: true, visibilityProperty: true}})))
+      return false;
+  }}
+  return true;
+}}"""
 
 
 # First-party writes the safety guard refused during this test (filled by conftest). Such a test ends BLOCKED

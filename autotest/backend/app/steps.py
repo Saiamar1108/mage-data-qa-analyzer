@@ -32,6 +32,19 @@ _NUMERIC = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 UNKNOWN = "?"  # current screen after an action whose destination was not observed (e.g. a POST submit)
 
 
+_LOADING_TEXT = re.compile(r"(?i)^\s*(loading|please wait|saving|processing|fetching)\b[\s.\u2026!]*$")
+
+
+def evidence_text(text: str) -> bool:
+    """Can finding this text on the page show that something happened? Not a loading indicator (it is there only
+    while the page waits, so a check of it depends on timing) and not a fragment so short that it turns up inside
+    unrelated text (Playwright text checks match substrings: '10' is found in '2010' or '10 items')."""
+    t = (text or "").strip()
+    if _LOADING_TEXT.match(t):
+        return False
+    return len(t) >= 3 and (re.search(r"[^\W\d_]", t) is not None or len(t) >= 4)
+
+
 def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip().casefold()
 
@@ -164,14 +177,60 @@ def template_sibling(el: Element, target: Screen | None) -> bool:
     return href != seen and re.sub(r"\d+", "#", href) == re.sub(r"\d+", "#", seen)
 
 
-def _tautological(step: TestStep, last_click: tuple[Element, str | None], current: str | None,
-                  screens_by_id: dict[str, Screen]) -> bool:
-    """True when an assertion after a click would hold whether or not the click had any effect."""
-    clicked, before = last_click
-    if step.action in ("expect_visible", "expect_enabled"):
-        return step.element_id == clicked.id
-    if step.action == "expect_text" and before in screens_by_id and current in (UNKNOWN, before):
-        return _norm(step.value or "") in _text_corpus([screens_by_id[before]])
+def _identity(el: Element) -> tuple:
+    return el.kind, _norm(el.label), el.locator.strategy, el.locator.value
+
+
+def _same_element(screen: Screen | None, el: Element) -> Element | None:
+    """The element of `screen` that is the same control as `el` (ids differ between a page and its states)."""
+    if screen is None:
+        return None
+    if el.id.startswith(screen.id + "-"):
+        return el
+    key = _identity(el)
+    return next((e for e in screen.elements if _identity(e) == key), None)
+
+
+def background_values(screens_by_id: dict[str, Screen], parent_id: str | None) -> set[tuple]:
+    """(field, value) pairs exploration recorded as changed after (nearly) every different action tried on a
+    screen. No single action caused them: the screen was still loading when it was recorded and filled them in
+    later. Checking such a value after an action proves nothing about that action."""
+    children = [s for s in screens_by_id.values() if s.kind == "state" and s.parent_id == parent_id]
+    if not parent_id or len(children) < 3:
+        return set()
+    counts: dict[tuple, int] = {}
+    for ch in children:
+        els = {e.id: e for e in ch.elements}
+        for pair in {(_identity(els[k]), v) for k, v in ch.value_changes.items() if k in els}:
+            counts[pair] = counts.get(pair, 0) + 1
+    need = max(3, -(-len(children) * 4 // 5))  # at least 80 % of the actions tried there
+    return {pair for pair, n in counts.items() if n >= need}
+
+
+def _tautological(step: TestStep, last_act: tuple[Element, str | None], current: str | None,
+                  screens_by_id: dict[str, Screen], elements: dict[str, Element]) -> bool:
+    """True when an assertion after an action would hold whether or not the action had any effect: the control
+    acted on, or any control that was already shown (in the same state) before the action, or text that was
+    already on the page before it."""
+    acted_on, before = last_act
+    shown_before = screens_by_id.get(before or "")
+    if step.action in ("expect_visible", "expect_enabled", "expect_disabled", "expect_accessible_name"):
+        if step.element_id == acted_on.id:
+            return True
+        target = elements.get(step.element_id or "")
+        prior = _same_element(shown_before, target) if target is not None else None
+        if prior is None:
+            return False
+        if step.action == "expect_enabled":
+            return not prior.disabled
+        if step.action == "expect_disabled":
+            return prior.disabled
+        return True
+    if step.action == "expect_text" and shown_before is not None:
+        return _norm(step.value or "") in _text_corpus([shown_before])
+    if step.action == "expect_url" and shown_before is not None:
+        reached = screens_by_id.get(step.screen_id or "")
+        return reached is not None and reached.path.split("?")[0] == shown_before.path.split("?")[0]
     return False
 
 
@@ -220,10 +279,12 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
     wrote = False  # a state-changing action happened
     pending_action: str | None = None  # last action not yet followed by an assertion
     pending_write: str | None = None  # last write not yet followed by a state check
-    # Oracle quality for the last click: (element, screen it was clicked on) until a check proves something.
-    # Re-checking the clicked element itself, or text the page showed before the click, passes even when the
-    # click did nothing, so such a check is not evidence of the outcome.
-    last_click: tuple[Element, str | None] | None = None
+    # Oracle quality for the last action: (element, screen it was done on) until a check proves something.
+    # Re-checking a control that was already shown, or text the page showed before the action, passes even when
+    # the action did nothing, so such a check is not evidence of the outcome.
+    last_act: tuple[Element, str | None] | None = None
+    acted_from: Screen | None = None  # the screen the most recent action was done on
+    last_verb = "click"
     visited: set[str] = set()  # screens this case has been on
     fill_base: str | None = None  # the screen a run of fill/select/check steps started on
     for n, step in enumerate(case.steps, 1):
@@ -239,10 +300,8 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
             issues.append(f"{where}: value too long.")
         if step.action in _ASSERTIONS:
             pending_action = None
-            if last_click and not _tautological(step, last_click, current, screens_by_id):
-                last_click = None
-        else:
-            last_click = None
+            if last_act and not _tautological(step, last_act, current, screens_by_id, elements):
+                last_act = None
         if step.action in ("goto", "expect_url"):
             screen = screens_by_id.get(step.screen_id or "")
             if not screen:
@@ -260,10 +319,20 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
                 if screen.error is None and screen.setup:
                     wrote = True
                 last_fill = {}
+                parent = screens_by_id.get(screen.parent_id or "")
+                if screen.kind == "state" and parent is not None and not screen.setup and screen.entry:
+                    # opening a state repeats the action that showed it: its checks must show that action's effect
+                    trigger = next((e for e in parent.elements if e.id == screen.entry[0]), None)
+                    if trigger is not None:
+                        last_act, acted_from = (trigger, parent.id), parent
+                        last_verb = screen.trigger_action or "click"
+                else:
+                    last_act = None
             current = screen.id
             continue
         if step.action == "reload":
             acted = True
+            last_act = None
             continue
         if step.action == "expect_text":
             text = (step.value or "").strip()
@@ -275,6 +344,10 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
             elif _norm(text) not in corpus:
                 issues.append(f"{where}: text '{text[:60]}' was never seen during exploration "
                               "(unsupported assumption about the page).")
+            elif not evidence_text(text):
+                issues.append(f"{where}: '{text[:60]}' is a loading message or too short to identify anything "
+                              "(text checks match inside other text, and a loading message is only there while "
+                              "the page waits).")
             elif start and _norm(text) not in _text_corpus([screens_by_id[start]]):
                 pending_write = None  # text that the starting page did not show: evidence of a change
             continue
@@ -342,8 +415,9 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
         if step.action in _ACTIONS:
             acted = True
             pending_action = f"{step.action} '{el.label}'"
+            last_act, acted_from = (el, current), screens_by_id.get(current or "")
+            last_verb = step.action
         if step.action == "click":
-            last_click = (el, current)
             if el.kind not in _CLICKABLE:
                 issues.append(f"{where}: {el.kind} '{el.label}' cannot be clicked.")
             if el.destructive:
@@ -454,8 +528,13 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
             here = screens_by_id.get(current or "")
             if el.kind not in _VALIDATABLE:
                 issues.append(f"{where}: '{el.label}' has no value.")
-            elif here is not None and here.value_changes.get(el.id) == step.value:
+            elif here is not None and here.value_changes.get(el.id) == step.value \
+                    and (_identity(el), step.value) not in background_values(screens_by_id, here.parent_id):
                 pending_write = None  # a value the page itself changed (e.g. a quantity stepper), as observed
+            elif here is not None and here.value_changes.get(el.id) == step.value \
+                    and last_fill.get(el.id) != step.value:
+                issues.append(f"{where}: '{el.label}' showed {step.value!r} after nearly every action tried on "
+                              f"{here.parent_id}: the page was still loading it, so this action did not cause it.")
             elif last_fill.get(el.id) != step.value:
                 issues.append(f"{where}: expect_value must check a value this case entered or selected.")
         elif step.action == "expect_number":
@@ -492,6 +571,7 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
             # Negative case: the expected result is "state unchanged" (e.g. still signed out). Only meaningful
             # because the executor reports any case whose write was blocked as 'blocked', never 'passed'.
             pending_write = None
+            last_act = None
         # Otherwise expect_visible never verifies a write: the element was already there before the action.
         if step.action in ("fill", "select") and step.value is not None:
             last_fill[el.id] = step.value
@@ -500,9 +580,13 @@ def validate_case(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
     if _only_echoes_input(case, elements):
         issues.append("The case only reads back the text it typed; that passes for any editable field and "
                       "verifies no behaviour (check validity, a result page or a length/range limit instead).")
-    if last_click and not pending_action and case.steps[-1].action in _ASSERTIONS:
-        issues.append(f"The checks after clicking '{last_click[0].label}' would also pass if the click did nothing "
-                      "(re-checking the clicked control or text that was already on the page is not evidence).")
+    if last_act and not pending_action and case.steps[-1].action in _ASSERTIONS:
+        doing = {"click": "clicking", "fill": "typing into", "select": "choosing in", "check": "ticking",
+                 "blur": "leaving", "press": "pressing a key on", "upload": "choosing a file in",
+                 "drag": "dragging"}.get(last_verb, "using")
+        noun = "click" if last_verb == "click" else "action"
+        issues.append(f"The checks after {doing} '{last_act[0].label}' would also pass if the {noun} did nothing "
+                      "(re-checking a control or text that was already on the page before it is not evidence).")
     if pending_action:
         issues.append(f"The case ends with {pending_action} and never checks its outcome "
                       "(a click or input is not proof that it worked).")

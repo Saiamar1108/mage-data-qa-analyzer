@@ -190,13 +190,16 @@ def test_generated_suite_masks_typed_secrets_in_its_evidence(api, data_dir):
         save = Element(id="S01-E02", kind="button", label="Save connection",
                        locator=LocatorSpec(strategy="role", role="button", value="Save connection"))
         screen = Screen(id="S01", url=origin + "/conn.html", path="/conn.html", title="Conn", elements=[host, save])
+        # a text another screen showed: a check the typing could have caused (re-checking the Save button, which
+        # was already there, would be rejected as proving nothing)
+        other = Screen(id="S02", url=origin + "/done.html", path="/done.html", title="Done", texts=["Connection saved"])
         case = TestCase(id="TC-001", title="Typed host can be saved", screen_id="S01", category="functional",
                         priority="P", status="approved", steps=[
                             TestStep(action="goto", screen_id="S01"),
                             TestStep(action="fill", element_id="S01-E01", secret_env="AUTOTEST_CRED_X_HOST"),
-                            TestStep(action="expect_visible", element_id="S01-E02")],
-                        expected_result="The Save connection button is shown")  # it is not: the test fails
-        suite = codegen.build_suite([case], [screen], origin, data_dir / "suite")
+                            TestStep(action="expect_text", value="Connection saved")],
+                        expected_result="The page says 'Connection saved'")  # it does not: the test fails
+        suite = codegen.build_suite([case], [screen, other], origin, data_dir / "suite")
         results, output = executor.execute(suite, [case], timeout_s=120, max_retries=0, origin=origin,
                                            extra_env={"AUTOTEST_CRED_X_HOST": SECRET})
     finally:

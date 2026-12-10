@@ -78,6 +78,18 @@ Titles and expected results must name the control and the observable result, e.g
   site navigation is covered once elsewhere. You may use GLOBAL counters (labels with a number) as checks.
 - To navigate to another screen, click the element whose details say "navigates_to=<screen id>", then
   expect_url that screen id. If no element on this screen navigates there, do not write that test.
+- "opens=<screen id>" means the control changes this page WITHOUT changing its address (a panel, dialog or
+  view of the same URL). expect_url proves nothing there and is rejected: check text or a control that only
+  the opened screen shows. Never call it "navigates".
+- A check must be able to FAIL if the action did nothing. Re-checking the control you just used, a control
+  or text that was already shown before the action, or a field's accessible name after typing into it, is
+  rejected. After typing into a search box check what the list shows (e.g. "Showing 2 of 17") or what it
+  no longer shows (expect_no_text), not the search box.
+- The title states exactly what the checks show, nothing more: do not claim filtering, navigation, a
+  default value, the available options, a length limit or that something is "sensitive"/"masked" unless a
+  check observes exactly that. An accessibility check gets an accessibility title.
+- Never check loading messages ("Loading...") or very short texts such as "10": they depend on timing or
+  match inside unrelated text.
 - Every case must END with a check. A click or a fill is never proof that something worked.
 - Elements marked WRITES change server state (form posts, add/remove/update). A case that clicks one must then
   verify the resulting state: expect_number on a GLOBAL counter ("+1", "-1"; compared with the value when the
@@ -107,7 +119,7 @@ Titles and expected results must name the control and the observable result, e.g
 """
 
 
-def _element_line(el) -> str:
+def _element_line(el, same_address: frozenset[str] | set[str] = frozenset()) -> str:
     details = []
     if el.input_type:
         details.append(f"type={el.input_type}")
@@ -125,7 +137,9 @@ def _element_line(el) -> str:
         details.append(f"pattern={el.pattern}")
     if el.options:
         details.append("options=" + "/".join(el.options[:10]))
-    if el.target_screen_id:
+    if el.target_screen_id in same_address:
+        details.append(f"opens={el.target_screen_id}")
+    elif el.target_screen_id:
         details.append(f"navigates_to={el.target_screen_id}")
     if el.global_nav:
         details.append("GLOBAL")
@@ -159,10 +173,12 @@ def _state_note(screen: Screen) -> str:
 
 
 def build_prompt(screen: Screen, screens: list[Screen], max_cases: int = 10) -> str:
+    here = screen.path.split("?")[0]
+    same_address = {s.id for s in screens if s.path.split("?")[0] == here}
     return PROMPT.format(
         screen_id=screen.id, url=screen.url, title=screen.title,
         headings=", ".join(screen.headings) or "(none)",
-        elements="\n".join(_element_line(e) for e in screen.elements) or "(no interactive elements)",
+        elements="\n".join(_element_line(e, same_address) for e in screen.elements) or "(no interactive elements)",
         screens="\n".join(f"{s.id} | {s.kind} | {s.path} | {s.name or s.title}" + (" | ERROR" if s.error else "")
                           + (f" | heading={s.headings[0]!r}" if s.headings and not s.error else "")
                           for s in screens if s.id != screen.id),

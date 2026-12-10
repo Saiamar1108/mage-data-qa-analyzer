@@ -45,6 +45,7 @@ from .extraction import (  # noqa: F401
     _VOLATILE_TEXT, MAX_ELEMENTS_PER_SCREEN, _extract, _Extracted, _is_trigger, invalid_sample, order_change,
     value_changes,
 )
+from .steps import evidence_text
 from .pagewait import (  # noqa: F401
     _LOADING_GONE_JS, _SETTLE_JS, _TEXTS_JS, NetTracker, wait_quiet, wait_quiet_many,
 )
@@ -266,6 +267,18 @@ def explore(
             except PlaywrightError:
                 pass
 
+        def wait_loaded(pg=None) -> None:
+            """An action that reloads data ("Loading..." over the page): wait for the result before reading it, or
+            values the reload fills in later look like effects of whatever is tried next."""
+            pg = pg or page
+            waited = time.monotonic()
+            try:
+                pg.wait_for_function(_LOADING_GONE_JS, timeout=6000, polling=200)
+            except PlaywrightError:
+                pass
+            if time.monotonic() - waited > 0.25:
+                settle_dom(pg, quiet_ms=500, max_ms=8000)
+
         def snapshot(modal: bool, pg=None) -> str:
             pg = pg or page
             try:
@@ -412,6 +425,7 @@ def explore(
                     load(screen.url)
                     act(page, trig, action, value)
                     page.wait_for_timeout(400)
+                    wait_loaded(page)
                     after = normalize_url(page.url)
                     if screen_key(after) != screen_key(screen.url):  # client-side or real navigation
                         if same_origin(after, origin) and action == "click":
@@ -561,6 +575,8 @@ def explore(
                     acted[0]["pg"].wait_for_timeout(150)
                     wait_quiet_many([(sl["pg"], sl["net"]) for sl in acted], net_ms=400, dom_ms=400,
                                     net_max_ms=6000, dom_max_ms=4000)
+                    for sl in acted:
+                        wait_loaded(sl["pg"])
                 stay = []
                 for sl in acted:
                     screen = sl["task"][0]
@@ -612,6 +628,7 @@ def explore(
                     act(pg, trig, st.trigger_action, st.trigger_value)
                     pg.wait_for_timeout(150)
                     wait_quiet(pg, net, net_ms=400, dom_ms=400, net_max_ms=6000, dom_max_ms=4000)
+                    wait_loaded(pg)
                     if screen_key(normalize_url(pg.url)) != screen_key(state.url):
                         return "repeating the steps left the page"
                     if st.appeared and not pg.get_by_text(st.appeared[0], exact=False).first.is_visible():
@@ -756,7 +773,7 @@ def explore(
                 low = t.casefold()
                 if t in before_set or t in noise or low in blob_before or _VOLATILE_TEXT.search(t):
                     continue
-                if blob_after.count(low) != 1 or not re.search(r"[A-Za-z0-9]", t):
+                if blob_after.count(low) != 1 or not re.search(r"[A-Za-z0-9]", t) or not evidence_text(t):
                     continue
                 try:
                     if page.get_by_text(t, exact=False).first.is_visible():

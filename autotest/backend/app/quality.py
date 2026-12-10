@@ -43,6 +43,42 @@ _VAGUE_ONLY = re.compile(r"(?i)^\s*(it\s+)?(should\s+)?(work|works|pass|passes|s
 _SPECIFIC = re.compile(r"['\"‘“«]|\d|/")
 
 
+# A title may only claim what the checks can show. Each claim names the checks that can back it up.
+_CLAIMS = (
+    (re.compile(r"(?i)\bnavigates?\s+to\b|\bnavigation\s+(button|link)\b"), {"expect_url"},
+     "says it navigates, but no check confirms the screen it reaches (expect_url)"),
+    (re.compile(r"(?i)\bfilter(s|ed|ing)?\b"), {"expect_text", "expect_no_text", "expect_number"},
+     "says it filters, but no check shows which items are listed or removed"),
+    (re.compile(r"(?i)\bmax(imum)?[\s-]*length\b|\bmaxlength\b"), {"expect_value", "expect_invalid", "expect_valid"},
+     "claims a length limit, but no check reads the value kept or the field's validity"),
+    (re.compile(r"(?i)\boptions?\b"), {"expect_value", "expect_text", "expect_no_text"},
+     "claims something about the options, but no check reads an option"),
+)
+_UNCHECKABLE = re.compile(r"(?i)\b(sensitive|masked|encrypted|securely)\b")
+_DEFAULT = re.compile(r"(?i)\bdefault\b")
+_QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"|‘[^’]*’|“[^”]*”")
+
+
+def claim_issues(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
+    """The title claims behaviour that none of the case's checks can show (quoted labels are not claims)."""
+    title = _QUOTED.sub(" ", case.title)
+    checks = {s.action for s in case.steps}
+    issues = [f"Title '{case.title[:80]}' {why}." for rx, backing, why in _CLAIMS
+              if rx.search(title) and not checks & backing]
+    if _UNCHECKABLE.search(title):
+        issues.append(f"Title '{case.title[:80]}' claims '{_UNCHECKABLE.search(title).group(0)}', which no check "
+                      "can observe; name what the checks show instead.")
+    if _DEFAULT.search(title):
+        by_id = {s.id: s for s in screens}
+        first = by_id.get(case.steps[0].screen_id or "") if case.steps else None
+        first_check = next((i for i, s in enumerate(case.steps) if s.action.startswith("expect")), len(case.steps))
+        if (first is not None and first.kind == "state") or any(s.action in _ACTIONS | {"blur", "press"}
+                                                                for s in case.steps[:first_check]):
+            issues.append(f"Title '{case.title[:80]}' says 'default', but the check runs after an action, not on "
+                          "the page as it first opens.")
+    return issues
+
+
 def _specific(text: str, labels: set[str]) -> bool:
     """Quoted text, a number, a path, or the name of a discovered element/screen makes wording specific."""
     low = text.casefold()
@@ -59,6 +95,7 @@ def wording_issues(case: TestCaseDraft, screens: list[Screen]) -> list[str]:
         issues.append(f"Title '{title}' is too short to say what is tested.")
     elif _VAGUE.search(title) and not _specific(title, labels):
         issues.append(f"Title '{title}' is vague: name the control and the observable result instead of 'works'.")
+    issues += claim_issues(case, screens)
     if not expected:
         issues.append("Expected result is empty.")
     elif _VAGUE_ONLY.match(expected) or len(expected.split()) < 3:

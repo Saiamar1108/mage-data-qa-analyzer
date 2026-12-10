@@ -100,10 +100,22 @@ def wait_quiet_many(items: list, net_ms: int, dom_ms: int, net_max_ms: int, dom_
             waiting[0][0].wait_for_timeout(50)
 
 
-_LOADING_GONE_JS = """() => ![...document.querySelectorAll(
-  '[aria-busy=true], [class*=skeleton], [class*=shimmer], [class*=placeholder], [class*=spinner], [class*=loading]')]
-  .some(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0
-               && getComputedStyle(e).visibility !== 'hidden'; })"""
+_LOADING_GONE_JS = """() => {
+  const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0
+                       && getComputedStyle(e).visibility !== 'hidden'; };
+  if ([...document.querySelectorAll(
+        '[aria-busy=true], [class*=skeleton], [class*=shimmer], [class*=placeholder], [class*=spinner], [class*=loading]')]
+      .some(shown)) return false;
+  // an overlay that only says "Loading..." and has no class to recognise it by
+  const walk = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const t = (n.nodeValue || '').trim();
+    if (t.length < 20 && /^(loading|please wait)[.…]*$/i.test(t) && n.parentElement && shown(n.parentElement)
+        && (!n.parentElement.checkVisibility || n.parentElement.checkVisibility({opacityProperty: true, visibilityProperty: true})))
+      return false;
+  }
+  return true;
+}"""
 
 _SETTLE_JS = """(o) => new Promise(resolve => {
   let timer = null, done = false;
